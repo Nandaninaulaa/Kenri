@@ -291,7 +291,9 @@ setFacets(page.facets);
 
 
   return (
-    <div className="catalog">
+    <>
+      <RegionalBundlePanel />
+      <div className="catalog">
       <div className="filter-panel panel">
         <label className="search-field">Search programs<span className="search-input">
           <Icon name="search" />
@@ -433,6 +435,7 @@ setFacets(page.facets);
           </>
         )}
       </div>
-    </div>
+      </div>
+    </>
   );
 }

@@ -52,7 +52,7 @@ export function EligibilityCheck({ vaultId, program, region, check, inlineRulepa
           return response.json();
         }),
       ensureWasmEngine(),
-    ]).then(([manifest, engineReady]) => {
+    ]).then(async ([manifest, engineReady]) => {
       if (controller.signal.aborted) return;
       const inlineMeta = inlineRulepack as { provenance?: { review_by?: unknown }; review_by?: unknown } | undefined;
       const inlineReviewDue = typeof inlineMeta?.provenance?.review_by === "string"

@@ -69,7 +69,7 @@ export function RegionalBundlePanel() {
         <p>Import a signed regional bundle before travelling. Verification and eligibility checks run on this device.</p>
       </div>
       <p className="checker-message" role="status">
-        {online ? "Online · ready to sync" : "Offline · using locally saved data"}
+        {online ? "Online · connected" : "Offline · using locally saved data"}
         {bundles.length > 0 ? ` · ${bundles.length} verified region(s) cached` : " · no regional bundles cached"}
       </p>
       <label className="bundle-upload">
