@@ -61,7 +61,7 @@ export default function ProgramDetailPage() {
         {workspaceKey && <Link className="button secondary detail-save" href={saveProgramHref(`published-${program.id}`)} prefetch={false}>Save for later</Link>}
       </section>
       <div className={check ? "detail-grid" : "detail-grid guidance-only"}>
-        {check && <EligibilityCheck key={program.id} vaultId={program.id} program={program.slug ?? program.id} check={check} inlineRulepack={program.rulepack_spec} />}
+        {check && <EligibilityCheck key={program.id} vaultId={program.id} program={program.slug ?? program.id} check={check} inlineRulepack={program.rulepack_spec} region={program.region} />}
         <aside className="panel guidance" aria-labelledby="guidance-heading">
           <span className="guidance-icon"><Icon name="book" /></span>
           <h2 id="guidance-heading">Official guidance</h2>

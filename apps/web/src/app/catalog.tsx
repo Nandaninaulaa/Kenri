@@ -15,6 +15,7 @@ import {
 } from "../lib/cloud-programs";
 import { CategoryIcon, Icon } from "./ui-icon";
 import { groupRegions } from "../lib/region-search";
+import { RegionalBundlePanel } from "./regional-bundle-panel";
 
 const popular = ["Income & savings", "Health", "Housing", "Education", "Families"];
 const pageSize = 9;

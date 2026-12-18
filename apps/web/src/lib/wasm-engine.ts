@@ -20,10 +20,6 @@ declare global {
 
 let wasmReady: Promise<boolean> | null = null;
 
-/**
- * Lazy-loads kenri.wasm on demand (ADR-0001/ADR-0002). Returns false if WASM
- * assets are unavailable so callers can show an explicit error.
- */
 export async function ensureWasmEngine(): Promise<boolean> {
   if (typeof window === "undefined") return false;
   if (typeof window.kenriEvaluate === "function") return true;
@@ -33,9 +29,18 @@ export async function ensureWasmEngine(): Promise<boolean> {
     try {
       if (!window.Go) return false;
       const go = new window.Go();
-      const resp = await fetch("/kenri.wasm");
-      if (!resp.ok) return false;
-      const bytes = await resp.arrayBuffer();
+      let bytes: ArrayBuffer | null = null;
+      try {
+        const regional = await loadRegionalBundleForEngine();
+        bytes = regional?.wasm ?? null;
+      } catch {
+        // IndexedDB may be unavailable; the normal asset path remains available.
+      }
+      if (!bytes) {
+        const response = await fetch("/kenri.wasm");
+        if (!response.ok) return false;
+        bytes = await response.arrayBuffer();
+      }
       const { instance } = await WebAssembly.instantiate(bytes, go.importObject);
       void go.run(instance);
       return typeof window.kenriEvaluate === "function";
@@ -46,4 +51,21 @@ export async function ensureWasmEngine(): Promise<boolean> {
   const ready = await wasmReady;
   if (!ready) wasmReady = null;
   return ready;
+}
+
+async function loadRegionalBundleForEngine(): Promise<{ wasm: ArrayBuffer } | null> {
+  const [{ listRegionalBundles }, { verifyRegionalBundle }] = await Promise.all([
+    import('./vault-idb'),
+    import('./bundle-verify'),
+  ]);
+  const bundles = await listRegionalBundles();
+  for (const cached of bundles.sort((a, b) => b.verifiedAt - a.verifiedAt)) {
+    try {
+      const verified = await verifyRegionalBundle(cached.original);
+      return { wasm: verified.wasm };
+    } catch {
+      // Skip altered or untrusted cached data and try the next signed bundle.
+    }
+  }
+  return null;
 }

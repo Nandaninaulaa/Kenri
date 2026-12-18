@@ -202,22 +202,60 @@ export async function fetchLivePrograms(signal?: AbortSignal): Promise<LiveProgr
   }
 }
 
+function findCachedProgram(idOrSlug: string): LiveProgram | null {
+  if (typeof window === "undefined") return null;
+  try {
+    for (let index = 0; index < window.localStorage.length; index += 1) {
+      const key = window.localStorage.key(index);
+      if (!key || !key.startsWith(CATALOG_CACHE_PREFIX)) continue;
+      const raw = window.localStorage.getItem(key);
+      if (!raw) continue;
+      const cached: unknown = JSON.parse(raw);
+      if (!isRecord(cached) || !isRecord(cached.result) || !Array.isArray(cached.result.programs)) continue;
+      const match = cached.result.programs.find((item: unknown) =>
+        isRecord(item) && (item.id === idOrSlug || item.slug === idOrSlug));
+      if (match) return match as unknown as LiveProgram;
+    }
+  } catch {
+    // Storage may be disabled; continue with the network path.
+  }
+  return null;
+}
+
 export async function fetchLiveProgramById(idOrSlug: string, signal?: AbortSignal): Promise<LiveProgram | null> {
-  if (!workspaceKey || !idOrSlug) return null;
+  if (!idOrSlug) return null;
+  const cached = findCachedProgram(idOrSlug);
+  if (!workspaceKey) return cached;
   const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(idOrSlug);
   const query = new URLSearchParams({
     select: "id,slug,title,region,category,authority,description,source,published_at,questions_spec,rulepack_spec",
     limit: "1",
   });
-  query.set(isUuid ? "id" : "slug", `eq.${idOrSlug}`);
-  const response = await fetch(`/workspace-api/rest/v1/workspace_live_programs?${query}`, {
-    headers: { apikey: workspaceKey },
-    cache: "no-store",
-    signal,
-  });
-  if (!response.ok) throw new Error("Could not load program details.");
-  const rows: LiveProgram[] = await response.json();
-  return rows[0] ?? null;
+  query.set(isUuid ? "id" : "slug", "eq." + idOrSlug);
+  try {
+    const response = await fetch("/workspace-api/rest/v1/workspace_live_programs?" + query.toString(), {
+      headers: { apikey: workspaceKey },
+      cache: "no-store",
+      signal,
+    });
+    if (!response.ok) return cached;
+    const rows: LiveProgram[] = await response.json();
+    const program = rows[0] ?? null;
+    if (program) {
+      saveCachedCatalogSearch({}, {
+        programs: [program],
+        total_count: 1,
+        catalog_count: 1,
+        facets: { regions: [program.region], categories: [program.category] },
+        has_more: false,
+        next_cursor: null,
+      });
+    }
+    return program ?? cached;
+  } catch {
+    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+    return cached;
+  }
 }
 
 const CATALOG_CACHE_PREFIX = "kenri:catalog:v1:";

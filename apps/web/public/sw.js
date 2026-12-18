@@ -1,4 +1,4 @@
-const CACHE_NAME = "kenri-v2";
+const CACHE_NAME = "kenri-v3";
 const CATALOG_CACHE_NAME = "kenri-catalog-v2";
 const CATALOG_CACHE_LIMIT = 20;
 

@@ -323,3 +323,12 @@ progress::-moz-progress-bar { background: #825697; }
   .workspace-grid, .workspace-members form, .workspace-account, .workspace-fields-row, .workspace-summary-metrics, .workspace-summary-grid { grid-template-columns: minmax(0, 1fr); }
   .workspace-toolbar { align-items: start; flex-direction: column; }
 }
+
+
+/* Air-gapped field-worker bundle controls. */
+.regional-bundles { margin-bottom: 2.5rem; }
+.bundle-upload { display: grid; gap: .45rem; max-width: 34rem; font-weight: 800; }
+.bundle-upload input { max-width: 100%; padding: .7rem; border: 1px solid var(--line); border-radius: .55rem; background: var(--white); }
+.bundle-list { display: grid; gap: .6rem; list-style: none; padding: 0; margin: 1rem 0; }
+.bundle-list li { display: flex; justify-content: space-between; align-items: center; gap: 1rem; border-top: 1px solid var(--line); padding-top: .7rem; }
+@media (max-width: 600px) { .bundle-list li { align-items: flex-start; flex-direction: column; } }
