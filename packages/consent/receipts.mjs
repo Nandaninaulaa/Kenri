@@ -67,3 +67,81 @@ export async function verifyReceipt(publicKey, signedReceipt) {
   }
   return subtle().verify({ name: 'ECDSA', hash: 'SHA-256' }, publicKey, sig, data);
 }
+
+
+// Strict, answer-free eligibility receipts. This is intentionally separate
+// from the general consent-receipt API above, which permits arbitrary scopes.
+export const ELIGIBILITY_RECEIPT_FIELDS = Object.freeze([
+  'scheme_id', 'version', 'rulepack_digest', 'decision_digest', 'outcome', 'as_of',
+]);
+const ELIGIBILITY_OUTCOMES = new Set(['eligible', 'ineligible', 'needs_info', 'not_in_force']);
+
+export function eligibilityReceiptPayload(decision) {
+  if (!decision || typeof decision !== 'object' || Array.isArray(decision)) {
+    throw new TypeError('An eligibility decision object is required');
+  }
+  // Explicit projection: never spread the engine decision or any user answers.
+  const payload = Object.fromEntries(ELIGIBILITY_RECEIPT_FIELDS.map((key) => [key, decision[key]]));
+  if (!ELIGIBILITY_RECEIPT_FIELDS.slice(0, 4).every((key) =>
+    typeof payload[key] === 'string' && payload[key].trim() && payload[key].length <= 512)) {
+    throw new TypeError('Invalid eligibility receipt identifiers or digests');
+  }
+  if (!ELIGIBILITY_OUTCOMES.has(payload.outcome)) {
+    throw new TypeError('Invalid eligibility outcome');
+  }
+  if (typeof payload.as_of !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(payload.as_of) ||
+      Number.isNaN(Date.parse(payload.as_of)) ||
+      new Date(payload.as_of).toISOString().slice(0, 10) !== payload.as_of) {
+    throw new TypeError('Invalid eligibility date');
+  }
+  return payload;
+}
+
+export function validEligibilityReceiptPayload(payload) {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return false;
+  if (Object.keys(payload).sort().join(',') !== [...ELIGIBILITY_RECEIPT_FIELDS].sort().join(',')) return false;
+  try {
+    eligibilityReceiptPayload(payload);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function signEligibilityReceipt(privateKey, decision) {
+  return signReceipt(privateKey, eligibilityReceiptPayload(decision));
+}
+
+export async function verifyEligibilityReceipt(publicKey, receipt) {
+  if (!receipt || typeof receipt !== 'object' || Array.isArray(receipt) ||
+      !validEligibilityReceiptPayload(receipt.payload) ||
+      Object.keys(receipt).sort().join(',') !== 'alg,payload,signature') return false;
+  try {
+    return await verifyReceipt(publicKey, receipt);
+  } catch {
+    return false;
+  }
+}
+
+export async function exportReceiptPublicKeyJwk(publicKey) {
+  const jwk = await subtle().exportKey('jwk', publicKey);
+  return { kty: 'EC', crv: 'P-256', x: jwk.x, y: jwk.y };
+}
+
+export async function importReceiptPublicKeyJwk(jwk) {
+  if (!jwk || typeof jwk !== 'object' || jwk.kty !== 'EC' || jwk.crv !== 'P-256' ||
+      typeof jwk.x !== 'string' || typeof jwk.y !== 'string') {
+    throw new TypeError('Expected a P-256 public JWK');
+  }
+  return subtle().importKey('jwk', { kty: 'EC', crv: 'P-256', x: jwk.x, y: jwk.y },
+    { name: 'ECDSA', namedCurve: 'P-256' }, true, ['verify']);
+}
+
+export async function exportReceiptPublicKeySpki(publicKey) {
+  return bytesToBase64(await subtle().exportKey('spki', publicKey));
+}
+
+export async function importReceiptPublicKeySpki(encoded) {
+  return subtle().importKey('spki', base64ToBytes(encoded),
+    { name: 'ECDSA', namedCurve: 'P-256' }, true, ['verify']);
+}

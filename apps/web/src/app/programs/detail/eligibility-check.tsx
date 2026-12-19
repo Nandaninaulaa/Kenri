@@ -1,6 +1,7 @@
 "use client";
 
 import { VaultPanel } from "./vault-panel";
+import { EligibilityReceiptPanel } from "./eligibility-receipt-panel";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { displayDate, type Check } from "../../../lib/programs";
 import { ensureWasmEngine, type WasmDecision } from "../../../lib/wasm-engine";
@@ -206,6 +207,7 @@ export function EligibilityCheck({ vaultId, program, check, inlineRulepack }: { 
           </div>
         )}
       </section>
+      {decision && <EligibilityReceiptPanel key={`${decision.scheme_id}:${decision.decision_digest}`} decision={decision} />}
     </div>
   );
 }

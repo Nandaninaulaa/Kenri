@@ -44,3 +44,17 @@ test('vault save, unlock and clear code contains no network calls', () => {
     assert.doesNotMatch(src, /\b(?:fetch|XMLHttpRequest|WebSocket|EventSource|sendBeacon)\b/, file);
   }
 });
+
+
+test('eligibility receipt UI makes no network requests and signs only decision metadata', () => {
+  const ui = fs.readFileSync('apps/web/src/app/programs/detail/eligibility-receipt-panel.tsx', 'utf8');
+  const consent = fs.readFileSync('packages/consent/receipts.mjs', 'utf8');
+  const packet = fs.readFileSync('packages/packet/eligibility_receipt.mjs', 'utf8');
+  for (const [name, source] of [['receipt UI', ui], ['consent receipts', consent], ['receipt export', packet]]) {
+    assert.doesNotMatch(source, /\b(?:fetch|XMLHttpRequest|WebSocket|EventSource|sendBeacon)\s*\(/, name);
+  }
+  assert.match(consent, /ELIGIBILITY_RECEIPT_FIELDS\.map/);
+  assert.doesNotMatch(ui, /new FormData|localStorage|indexedDB|sessionStorage/);
+  assert.match(ui, /Verify receipt/);
+  assert.match(ui, /Export answer-free receipt/);
+});
