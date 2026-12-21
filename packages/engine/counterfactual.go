@@ -5,6 +5,7 @@ import (
 	"math"
 	"sort"
 	"strconv"
+	"time"
 )
 
 const (
@@ -37,7 +38,8 @@ type hintDistanceValue struct {
 // looks for coupled threshold changes.
 func computeHints(compiled *CompiledRulepack, in Inputs, asOf string) []Hint {
 	rp := compiled.rp
-	thresholds := collectNumericThresholds(rp, asOf)
+	thresholds := collectNumericThresholds(compiled, asOf)
+	dates := collectHintDates(compiled, asOf, thresholds)
 	evals := 0
 
 	mutable := make([]InputSpec, 0, len(rp.Inputs))
@@ -50,7 +52,7 @@ func computeHints(compiled *CompiledRulepack, in Inputs, asOf string) []Hint {
 
 	candidatesByField := make(map[string][]hintCandidate, len(mutable))
 	for _, spec := range mutable {
-		candidatesByField[spec.ID] = buildHintCandidates(spec, in, thresholds)
+		candidatesByField[spec.ID] = buildHintCandidates(spec, in, thresholds, dates)
 	}
 
 	var singles []rankedHint
@@ -84,32 +86,134 @@ func computeHints(compiled *CompiledRulepack, in Inputs, asOf string) []Hint {
 	return hints
 }
 
-func collectNumericThresholds(rp *Rulepack, asOf string) []Decimal {
-	out := make([]Decimal, 0, len(rp.Parameters))
-	seen := map[string]struct{}{}
-	for _, p := range rp.Parameters {
-		v, ok := resolveParameterValue(p, asOf)
-		if !ok {
-			continue
-		}
-		d, ok := numericAsDecimal(v)
-		if !ok {
-			continue
-		}
-		key := d.Normalize().String()
-		if _, dup := seen[key]; dup {
-			continue
-		}
-		seen[key] = struct{}{}
-		out = append(out, d)
+// walkHintAST visits the compiled tree without reparsing expressions.
+func walkHintAST(n *exprNode, visit func(*exprNode) bool) {
+	if n == nil || !visit(n) {
+		return
 	}
+	walkHintAST(n.left, visit)
+	walkHintAST(n.right, visit)
+	for _, arg := range n.args {
+		walkHintAST(arg, visit)
+	}
+}
+
+func walkHintExpressions(compiled *CompiledRulepack, visit func(*exprNode) bool) {
+	for _, criterion := range compiled.criteria {
+		walkHintAST(criterion.ast, visit)
+	}
+	for _, ast := range compiled.derived {
+		walkHintAST(ast, visit)
+	}
+}
+
+func signedHintLiteral(n *exprNode) (Decimal, bool) {
+	if n == nil {
+		return Decimal{}, false
+	}
+	if n.kind == nodeUnary && n.op == "-" {
+		d, ok := signedHintLiteral(n.left)
+		if !ok {
+			return Decimal{}, false
+		}
+		neg, err := d.Neg()
+		return neg, err == nil
+	}
+	if n.kind == nodeLit {
+		switch n.val.(type) {
+		case int64, Decimal:
+			return numericAsDecimal(n.val)
+		}
+	}
+	return Decimal{}, false
+}
+
+func collectNumericThresholds(compiled *CompiledRulepack, asOf string) []Decimal {
+	out := make([]Decimal, 0, len(compiled.rp.Parameters))
+	seen := map[string]struct{}{}
+	add := func(d Decimal) {
+		d = d.Normalize()
+		key := d.String()
+		if _, dup := seen[key]; !dup {
+			seen[key] = struct{}{}
+			out = append(out, d)
+		}
+	}
+	for _, p := range compiled.rp.Parameters {
+		if v, ok := resolveParameterValue(p, asOf); ok {
+			if d, ok := numericAsDecimal(v); ok {
+				add(d)
+			}
+		}
+	}
+	walkHintExpressions(compiled, func(n *exprNode) bool {
+		if d, ok := signedHintLiteral(n); ok {
+			add(d)
+			return false
+		}
+		return true
+	})
 	sort.Slice(out, func(i, j int) bool {
 		return CompareDecimal(out[i], out[j]) < 0
 	})
 	return out
 }
 
-func buildHintCandidates(spec InputSpec, in Inputs, thresholds []Decimal) []hintCandidate {
+// Date candidates use exact calendar boundaries and adjacent days. Numeric
+// thresholds also seed year/month offsets from as_of for duration rules.
+func collectHintDates(compiled *CompiledRulepack, asOf string, thresholds []Decimal) []string {
+	seen := map[string]struct{}{}
+	add := func(t time.Time) {
+		for _, delta := range []int{-1, 0, 1} {
+			s := t.AddDate(0, 0, delta).Format("2006-01-02")
+			if _, err := time.Parse("2006-01-02", s); err == nil {
+				seen[s] = struct{}{}
+			}
+		}
+	}
+	addString := func(v any) {
+		if s, ok := v.(string); ok {
+			if t, err := time.Parse("2006-01-02", s); err == nil {
+				add(t)
+			}
+		}
+	}
+	addString(asOf)
+	for _, p := range compiled.rp.Parameters {
+		if v, ok := resolveParameterValue(p, asOf); ok {
+			addString(v)
+		}
+	}
+	walkHintExpressions(compiled, func(n *exprNode) bool {
+		if n.kind == nodeLit {
+			addString(n.val)
+		}
+		return true
+	})
+	if anchor, err := time.Parse("2006-01-02", asOf); err == nil {
+		for _, d := range thresholds {
+			n, ok := integralHintValue(d)
+			if !ok || n < -120000 || n > 120000 {
+				continue
+			}
+			for _, sign := range []int{-1, 1} {
+				offset := sign * int(n)
+				add(anchor.AddDate(0, offset, 0))
+				if offset >= -9999 && offset <= 9999 {
+					add(anchor.AddDate(offset, 0, 0))
+				}
+			}
+		}
+	}
+	out := make([]string, 0, len(seen))
+	for s := range seen {
+		out = append(out, s)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func buildHintCandidates(spec InputSpec, in Inputs, thresholds []Decimal, dates []string) []hintCandidate {
 	var candidates []hintCandidate
 	switch spec.Type {
 	case "bool":
@@ -122,6 +226,12 @@ func buildHintCandidates(spec InputSpec, in Inputs, thresholds []Decimal) []hint
 	case "enum":
 		for _, ev := range spec.Values {
 			candidates = append(candidates, hintCandidate{"set_to", ev})
+		}
+	case "date":
+		for _, date := range dates {
+			if !currentEquals(in[spec.ID], date) {
+				candidates = append(candidates, hintCandidate{"set_to", date})
+			}
 		}
 	case "int", "money", "decimal":
 		for _, threshold := range thresholds {
@@ -332,6 +442,19 @@ func coupledHintLess(a, b Hint) bool {
 
 func hintDistance(spec InputSpec, current, candidate any) hintDistanceValue {
 	switch spec.Type {
+	case "date":
+		cur, cok := current.(string)
+		next, nok := candidate.(string)
+		a, ae := time.Parse("2006-01-02", cur)
+		b, be := time.Parse("2006-01-02", next)
+		if !cok || !nok || ae != nil || be != nil {
+			return hintDistanceValue{overflow: true}
+		}
+		days := (b.Unix() - a.Unix()) / 86400
+		if days < 0 {
+			days = -days
+		}
+		return hintDistanceValue{value: decimalFromInt(days)}
 	case "bool":
 		if currentEquals(current, candidate) {
 			return hintDistanceValue{value: decimalFromInt(0)}
