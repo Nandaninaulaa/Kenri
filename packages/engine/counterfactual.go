@@ -52,7 +52,11 @@ func computeHints(compiled *CompiledRulepack, in Inputs, asOf string) []Hint {
 
 	candidatesByField := make(map[string][]hintCandidate, len(mutable))
 	for _, spec := range mutable {
-		candidatesByField[spec.ID] = buildHintCandidates(spec, in, thresholds, dates)
+		fieldThresholds := thresholds
+		if spec.Type == "int" || spec.Type == "money" || spec.Type == "decimal" {
+			fieldThresholds = collectFieldNumericThresholds(compiled, asOf, spec.ID)
+		}
+		candidatesByField[spec.ID] = buildHintCandidates(spec, in, fieldThresholds, dates)
 	}
 
 	var singles []rankedHint
@@ -159,6 +163,110 @@ func collectNumericThresholds(compiled *CompiledRulepack, asOf string) []Decimal
 	return out
 }
 
+// hintDependsOnField follows derived variables so criteria that refer to a
+// derived value still contribute thresholds for the mutable input behind it.
+func hintDependsOnField(n *exprNode, field string, derived map[string]*exprNode, visiting map[string]bool) bool {
+	if n == nil {
+		return false
+	}
+	if n.kind == nodeIdent {
+		id, _ := n.val.(string)
+		if id == field {
+			return true
+		}
+		if ast, ok := derived[id]; ok && !visiting[id] {
+			visiting[id] = true
+			found := hintDependsOnField(ast, field, derived, visiting)
+			delete(visiting, id)
+			if found {
+				return true
+			}
+		}
+	}
+	if hintDependsOnField(n.left, field, derived, visiting) ||
+		hintDependsOnField(n.right, field, derived, visiting) {
+		return true
+	}
+	for _, arg := range n.args {
+		if hintDependsOnField(arg, field, derived, visiting) {
+			return true
+		}
+	}
+	return false
+}
+
+// collectFieldNumericThresholds selects only predicates involving this input.
+// A global pool can crowd out a valid boundary before the 16-candidate limit.
+func collectFieldNumericThresholds(compiled *CompiledRulepack, asOf, field string) []Decimal {
+	seen := make(map[string]Decimal)
+	add := func(d Decimal) {
+		d = d.Normalize()
+		seen[d.String()] = d
+	}
+	parameters := make(map[string]Decimal)
+	for _, p := range compiled.rp.Parameters {
+		if value, ok := resolveParameterValue(p, asOf); ok {
+			if d, ok := numericAsDecimal(value); ok {
+				parameters[p.ID] = d
+			}
+		}
+	}
+	var collect func(*exprNode, map[string]bool)
+	collect = func(root *exprNode, visiting map[string]bool) {
+		walkHintAST(root, func(n *exprNode) bool {
+			if d, ok := signedHintLiteral(n); ok {
+				add(d)
+				return false
+			}
+			if n.kind == nodeIdent {
+				id, _ := n.val.(string)
+				if d, ok := parameters[id]; ok {
+					add(d)
+				}
+				if ast, ok := compiled.derived[id]; ok && !visiting[id] {
+					visiting[id] = true
+					collect(ast, visiting)
+					delete(visiting, id)
+				}
+			}
+			return true
+		})
+	}
+	for _, criterion := range compiled.criteria {
+		walkHintAST(criterion.ast, func(n *exprNode) bool {
+			if n.kind == nodeBinary {
+				switch n.op {
+				case "==", "!=", "<", "<=", ">", ">=", "in":
+					if hintDependsOnField(n, field, compiled.derived, map[string]bool{}) {
+						collect(n, map[string]bool{})
+						return false
+					}
+				}
+			}
+			return true
+		})
+	}
+	out := make([]Decimal, 0, len(seen))
+	for _, d := range seen {
+		out = append(out, d)
+	}
+	sort.Slice(out, func(i, j int) bool { return CompareDecimal(out[i], out[j]) < 0 })
+	return out
+}
+
+// calendarShift clamps a shift to the last day of the target month.
+// time.AddDate normalizes February 31 into March, skipping valid boundaries.
+func calendarShift(t time.Time, years, months int) time.Time {
+	first := time.Date(t.Year()+years, t.Month(), 1, 0, 0, 0, 0, time.UTC)
+	first = first.AddDate(0, months, 0)
+	lastDay := first.AddDate(0, 1, -1).Day()
+	day := t.Day()
+	if day > lastDay {
+		day = lastDay
+	}
+	return first.AddDate(0, 0, day-1)
+}
+
 // Date candidates use exact calendar boundaries and adjacent days. Numeric
 // thresholds also seed year/month offsets from as_of for duration rules.
 func collectHintDates(compiled *CompiledRulepack, asOf string, thresholds []Decimal) []string {
@@ -196,11 +304,18 @@ func collectHintDates(compiled *CompiledRulepack, asOf string, thresholds []Deci
 			if !ok || n < -120000 || n > 120000 {
 				continue
 			}
-			for _, sign := range []int{-1, 1} {
-				offset := sign * int(n)
-				add(anchor.AddDate(0, offset, 0))
-				if offset >= -9999 && offset <= 9999 {
-					add(anchor.AddDate(offset, 0, 0))
+			// Include the next complete duration as well as the threshold:
+			// a strict >18-years rule needs the 19-year boundary.
+			for _, step := range []int64{n - 1, n, n + 1} {
+				if step < -120000 || step > 120000 {
+					continue
+				}
+				for _, sign := range []int{-1, 1} {
+					offset := sign * int(step)
+					add(calendarShift(anchor, 0, offset))
+					if offset >= -9999 && offset <= 9999 {
+						add(calendarShift(anchor, offset, 0))
+					}
 				}
 			}
 		}
