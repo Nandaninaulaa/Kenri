@@ -9,7 +9,7 @@ import {
   type AiProvider,
   type BulkSchemeRow,
 } from "../../lib/byok-ai";
-import { ensureWasmEngine, type WasmDecision } from "../../lib/wasm-engine";
+import { ensureWasmEngine, validateAiRulepackSpec, type WasmDecision } from "../../lib/wasm-engine";
 
 export type RuleOperator = ">=" | "<=" | ">" | "<" | "==";
 export type RuleKind = "require" | "exclude" | "verify";
@@ -176,8 +176,13 @@ export function WorkspaceTools({
     setBusy(true); setError(""); setStatus("");
     try {
       const draft = await draftSchemeWithAI({ provider, apiKey, sourceUrl, sourceNotes });
+      const validation = await validateAiRulepackSpec(draft.rulepack_spec);
+      if (!validation.valid) {
+        setError(`AI-generated rulepack was not attached: ${validation.warnings.join(" ")}`);
+        return;
+      }
       onApplyDraft(draft);
-      setStatus("AI draft loaded into the proposal editor below.");
+      setStatus("AI rulepack validated by Go WASM and loaded into the proposal editor below.");
     } catch (err) {
       setError(err instanceof Error ? err.message : "AI drafting failed.");
     } finally {
