@@ -63,7 +63,7 @@ export async function draftSchemeWithAI({
     "Return ONLY valid JSON with keys: slug, title, region, category, authority, source, description, evidence, questions_spec, rulepack_spec.",
     "Keep title 3-150 chars, description 15-700 chars, evidence 15-3000 chars.",
     "questions_spec maps input_id to { label, hint?, min?, max? }.",
-    "rulepack_spec follows { id, version: '0.1.0', status: 'draft', effective: { from: '2026-01-01', to: '2099-12-31' }, provenance: { review_by: '2099-12-31' }, inputs: [{ id, type: 'bool'|'int' }], criteria: [{ id, description, kind: 'require', when }] }.",
+    "rulepack_spec follows { schema_version: 1, id: 'country.agency.scheme', version: '0.1.0', status: 'draft', jurisdiction: 'country', authority: 'Official Agency', effective: { from: '2026-01-01', to: '2099-12-31' }, inputs: [{ id, type: 'bool'|'int' }], criteria: [{ id, kind: 'require'|'exclude'|'verify', when: 'input_id == true' }] }. Every require/exclude criterion needs a valid boolean when expression referencing a declared input; verify criteria may omit when.",
     `Official URL: ${sourceUrl.trim()}`,
     `Guidance text:\n${sourceNotes.trim().slice(0, 8000)}`,
   ].join("\n\n");
