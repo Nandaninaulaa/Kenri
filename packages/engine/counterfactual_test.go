@@ -301,3 +301,66 @@ func TestCollectNumericThresholdsCompiledExpressions(t *testing.T) {
 		}
 	}
 }
+
+
+func TestComputeHintsIgnoresUnrelatedLiteralThresholds(t *testing.T) {
+	rp := &Rulepack{
+		Effective: EffectiveInterval{From: "2024-01-01"},
+		Inputs: []InputSpec{
+			{ID: "x", Type: "int", Mutable: true},
+			{ID: "y", Type: "int", Mutable: false},
+		},
+		Parameters: []ParameterSpec{{
+			ID: "cap", Type: "int",
+			Values: []ParameterValue{{From: "2024-01-01", Value: int64(50)}},
+		}},
+		Criteria: []Criterion{{
+			ID: "condition", Kind: "require",
+			When: "x <= cap and y in [91,92,93,94,95,96,97,98]",
+		}},
+	}
+	dec, err := Evaluate(rp, Inputs{"x": int64(100), "y": int64(91)}, "2024-03-01", Options{IncludeHints: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(dec.Hints) != 1 || dec.Hints[0].Field != "x" {
+		t.Fatalf("unrelated y literals must not exhaust x candidates: %+v", dec.Hints)
+	}
+	if n, ok := toInt64(dec.Hints[0].Value); !ok || n != 50 {
+		t.Fatalf("expected restoring x=50, got %+v", dec.Hints[0])
+	}
+}
+
+func TestComputeHintsStrictWholeYearBoundary(t *testing.T) {
+	rp := &Rulepack{
+		Effective: EffectiveInterval{From: "2024-01-01"},
+		Inputs: []InputSpec{{ID: "x", Type: "date", Mutable: true}},
+		Criteria: []Criterion{{
+			ID: "age", Kind: "require", When: "years_between(x, as_of) > 18",
+		}},
+	}
+	dec, err := Evaluate(rp, Inputs{"x": "2006-03-01"}, "2024-03-01", Options{IncludeHints: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(dec.Hints) != 1 || dec.Hints[0].Value != "2005-03-01" {
+		t.Fatalf("expected first 19-year boundary 2005-03-01, got %+v", dec.Hints)
+	}
+}
+
+func TestComputeHintsMonthEndClamping(t *testing.T) {
+	rp := &Rulepack{
+		Effective: EffectiveInterval{From: "2024-01-01"},
+		Inputs: []InputSpec{{ID: "x", Type: "date", Mutable: true}},
+		Criteria: []Criterion{{
+			ID: "month", Kind: "require", When: "months_between(x, as_of) == 1",
+		}},
+	}
+	dec, err := Evaluate(rp, Inputs{"x": "2024-03-01"}, "2024-03-31", Options{IncludeHints: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(dec.Hints) != 1 || dec.Hints[0].Value != "2024-02-29" {
+		t.Fatalf("expected last valid February day, got %+v", dec.Hints)
+	}
+}
