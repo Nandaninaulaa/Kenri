@@ -189,7 +189,7 @@ test('service worker precaches shell dependencies and required assets before act
   worker.handlers.get('install')(installEvent);
   await Promise.all(installEvent.lifetimePromises);
 
-  const cache = await worker.caches.open('kenri-v2');
+  const cache = await worker.caches.open('kenri-v3');
   assert.ok(await cache.match('/'));
   assert.ok(await cache.match('/_next/static/css/app.css'));
   assert.ok(await cache.match('/_next/static/chunks/app.js'));
@@ -294,8 +294,8 @@ test('service worker refreshes unversioned assets and serves query routes offlin
 
   offline = true;
   assert.ok(
-    worker.stores.get('kenri-v2').has(`${worker.origin}/programs/detail/`),
-    JSON.stringify([...worker.stores.get('kenri-v2').keys()]),
+    worker.stores.get('kenri-v3').has(`${worker.origin}/programs/detail/`),
+    JSON.stringify([...worker.stores.get('kenri-v3').keys()]),
   );
   const offlineNavigation = createEvent(
     { url: `${worker.origin}/programs/detail/?id=second`, method: 'GET', mode: 'navigate' },
