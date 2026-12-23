@@ -5,8 +5,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -294,5 +296,68 @@ func TestFetchDigestMatchesNormalizedBaseline(t *testing.T) {
 			"expected changed source, got %s",
 			alert.Status,
 		)
+	}
+}
+
+func TestIsBlockedIPBlocksReservedAndAllowsPublic(t *testing.T) {
+	blocked := []string{
+		"100.64.0.1",
+		"100.127.255.254",
+		"10.0.0.1",
+		"172.16.0.1",
+		"192.168.1.1",
+		"127.0.0.1",
+		"169.254.169.254",
+		"0.0.0.0",
+		"224.0.0.1",
+		"240.0.0.1",
+		"::1",
+		"::",
+		"fc00::1",
+		"fe80::1",
+		"ff02::1",
+		"2001:db8::1",
+		"::ffff:100.64.0.1",
+		"::ffff:127.0.0.1",
+	}
+	for _, raw := range blocked {
+		ip := net.ParseIP(raw)
+		if ip == nil {
+			t.Fatalf("failed to parse test IP %q", raw)
+		}
+		if !isBlockedIP(ip) {
+			t.Errorf("expected %s to be blocked", raw)
+		}
+	}
+
+	allowed := []string{
+		"8.8.8.8",
+		"1.1.1.1",
+		"2606:4700:4700::1111",
+	}
+	for _, raw := range allowed {
+		ip := net.ParseIP(raw)
+		if ip == nil {
+			t.Fatalf("failed to parse test IP %q", raw)
+		}
+		if isBlockedIP(ip) {
+			t.Errorf("expected public IP %s to be allowed", raw)
+		}
+	}
+}
+
+func TestFetcherCachesAreBounded(t *testing.T) {
+	f := NewFetcher([]string{"example.gov.in"})
+	for i := 0; i < MaxValidatorsCacheSize+25; i++ {
+		f.SeedValidators("https://example.gov.in/"+strconv.Itoa(i), "etag", "", "digest")
+	}
+	if len(f.validators) > MaxValidatorsCacheSize {
+		t.Fatalf("validators cache exceeded max size: %d > %d", len(f.validators), MaxValidatorsCacheSize)
+	}
+	for i := 0; i < MaxRobotsCacheSize+20; i++ {
+		f.storeRobots("https://origin-"+strings.Repeat("a", i+1)+".example", robotsEntry{allowAll: true})
+	}
+	if len(f.robots) > MaxRobotsCacheSize {
+		t.Fatalf("robots cache exceeded max size: %d > %d", len(f.robots), MaxRobotsCacheSize)
 	}
 }

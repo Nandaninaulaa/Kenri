@@ -16,8 +16,8 @@ func TestLoadAndLintExampleRulepack(t *testing.T) {
 	if errs := Lint(doc); len(errs) != 0 {
 		t.Fatalf("unexpected lint errors: %v", errs)
 	}
-	if len(doc.Tests) != 5 {
-		t.Fatalf("expected 5 tests, got %d", len(doc.Tests))
+	if len(doc.Tests) != 6 {
+		t.Fatalf("expected 6 tests, got %d", len(doc.Tests))
 	}
 	for _, tc := range doc.Tests {
 		dec, err := engine.Evaluate(&doc.Rulepack, tc.Given, tc.AsOf, engine.Options{})

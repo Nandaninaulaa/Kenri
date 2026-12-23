@@ -10,6 +10,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"sync"
@@ -17,9 +18,34 @@ import (
 )
 
 const (
-	MaxResponseBytes = 2 << 20 // 2 MB
-	UserAgent        = "KenriSourceMonitor/0.1 (+https://github.com/SynthReaper/Kenri)"
+	MaxResponseBytes       = 2 << 20 // 2 MB
+	MaxRobotsCacheSize     = 256
+	MaxValidatorsCacheSize = 1024
+	UserAgent              = "KenriSourceMonitor/0.1 (+https://github.com/SynthReaper/Kenri)"
 )
+
+var blockedPrefixes = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),       // RFC 1122 "this network"
+	netip.MustParsePrefix("10.0.0.0/8"),      // RFC 1918 private
+	netip.MustParsePrefix("100.64.0.0/10"),   // RFC 6598 Carrier-Grade NAT
+	netip.MustParsePrefix("127.0.0.0/8"),     // RFC 1122 loopback
+	netip.MustParsePrefix("169.254.0.0/16"),  // RFC 3927 link-local
+	netip.MustParsePrefix("172.16.0.0/12"),   // RFC 1918 private
+	netip.MustParsePrefix("192.0.0.0/24"),    // RFC 6890 IETF protocol
+	netip.MustParsePrefix("192.0.2.0/24"),    // RFC 5737 TEST-NET-1
+	netip.MustParsePrefix("192.168.0.0/16"),  // RFC 1918 private
+	netip.MustParsePrefix("198.18.0.0/15"),   // RFC 2544 benchmarking
+	netip.MustParsePrefix("198.51.100.0/24"), // RFC 5737 TEST-NET-2
+	netip.MustParsePrefix("203.0.113.0/24"),  // RFC 5737 TEST-NET-3
+	netip.MustParsePrefix("224.0.0.0/4"),     // RFC 5771 multicast
+	netip.MustParsePrefix("240.0.0.0/4"),     // RFC 1112 reserved (incl. broadcast)
+	netip.MustParsePrefix("::/128"),          // IPv6 unspecified
+	netip.MustParsePrefix("::1/128"),         // IPv6 loopback
+	netip.MustParsePrefix("fc00::/7"),        // RFC 4193 IPv6 ULA
+	netip.MustParsePrefix("fe80::/10"),       // RFC 4291 IPv6 link-local
+	netip.MustParsePrefix("ff00::/8"),        // RFC 4291 IPv6 multicast
+	netip.MustParsePrefix("2001:db8::/32"),   // RFC 3849 IPv6 documentation
+}
 
 // Fetcher performs allowlisted, SSRF-safe HTTP fetches of official source pages.
 // It caches robots.txt per origin and HTTP validators (ETag /
@@ -93,7 +119,39 @@ func NewFetcher(allowedHosts []string) *Fetcher {
 }
 
 func isBlockedIP(ip net.IP) bool {
-	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast()
+	if ip == nil {
+		return true
+	}
+	addr, ok := netip.AddrFromSlice(ip)
+	if !ok {
+		return true
+	}
+	addr = addr.Unmap()
+	if !addr.IsGlobalUnicast() || addr.IsPrivate() || addr.IsLoopback() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsMulticast() || addr.IsUnspecified() {
+		return true
+	}
+	for _, prefix := range blockedPrefixes {
+		if prefix.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+// evictOldest removes one deterministic entry when a cache reaches maxSize.
+func evictOldest[V any](cache map[string]V, maxSize int) {
+	if maxSize <= 0 || len(cache) < maxSize {
+		return
+	}
+	var victim string
+	for k := range cache {
+		if victim == "" || k < victim {
+			victim = k
+		}
+	}
+	if victim != "" {
+		delete(cache, victim)
+	}
 }
 
 func (f *Fetcher) validateURL(u *url.URL) error {
@@ -188,6 +246,9 @@ func (f *Fetcher) FetchDigest(ctx context.Context, rawURL string) (string, error
 		if f.validators == nil {
 			f.validators = map[string]validatorEntry{}
 		}
+		if _, exists := f.validators[rawURL]; !exists {
+			evictOldest(f.validators, MaxValidatorsCacheSize)
+		}
 		f.validators[rawURL] = validatorEntry{etag: etag, lastModified: lm, digest: digest}
 	} else {
 		// A 200 with no validators supersedes any cached entry; keeping
@@ -208,6 +269,9 @@ func (f *Fetcher) SeedValidators(url, etag, lastModified, digest string) {
 	defer f.mu.Unlock()
 	if f.validators == nil {
 		f.validators = map[string]validatorEntry{}
+	}
+	if _, exists := f.validators[url]; !exists {
+		evictOldest(f.validators, MaxValidatorsCacheSize)
 	}
 	f.validators[url] = validatorEntry{etag: etag, lastModified: lastModified, digest: digest}
 }

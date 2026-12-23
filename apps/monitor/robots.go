@@ -104,5 +104,8 @@ func (f *Fetcher) storeRobots(origin string, entry robotsEntry) {
 	if f.robots == nil {
 		f.robots = map[string]robotsEntry{}
 	}
+	if _, exists := f.robots[origin]; !exists {
+		evictOldest(f.robots, MaxRobotsCacheSize)
+	}
 	f.robots[origin] = entry
 }

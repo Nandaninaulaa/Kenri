@@ -36,15 +36,25 @@ export class MockClaimProvider {
       throw new Error('Invalid consent receipt signature');
     }
     const payload = signedReceipt.payload || {};
-    if (payload.expires_at && Date.parse(payload.expires_at) <= Date.now()) {
-      throw new Error('Consent receipt has expired');
-    }
-    // Only fields the receipt actually consented to may be released.
-    if (Array.isArray(payload.scope)) {
-      const outside = scope.filter((field) => !payload.scope.includes(field));
-      if (outside.length > 0) {
-        throw new Error(`Fields outside consent scope: ${outside.join(', ')}`);
+    // Fail closed: a receipt whose expiry cannot be read is not treated as
+    // unexpired (Date.parse returns NaN, and NaN <= now is false).
+    if (payload.expires_at !== undefined && payload.expires_at !== null) {
+      const expiresAt = typeof payload.expires_at === 'string' ? Date.parse(payload.expires_at) : NaN;
+      if (Number.isNaN(expiresAt)) {
+        throw new Error('Consent receipt has an invalid expires_at');
       }
+      if (expiresAt <= Date.now()) {
+        throw new Error('Consent receipt has expired');
+      }
+    }
+    // Only fields the receipt actually consented to may be released, so a
+    // receipt without a scope list releases nothing.
+    if (!Array.isArray(payload.scope)) {
+      throw new Error('Consent receipt scope must be an array of fields');
+    }
+    const outside = scope.filter((field) => !payload.scope.includes(field));
+    if (outside.length > 0) {
+      throw new Error(`Fields outside consent scope: ${outside.join(', ')}`);
     }
     return scope.map((field) => ({
       type: field,

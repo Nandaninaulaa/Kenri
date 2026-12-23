@@ -16,6 +16,7 @@ import {
 } from "../lib/cloud-programs";
 import { CategoryIcon, Icon } from "./ui-icon";
 import { useI18n } from "./locale-provider";
+import { classifyFreshness, resolveReviewDate } from "../lib/freshness";
 import { RegionalBundlePanel } from "./regional-bundle-panel";
 import { groupRegions } from "../lib/region-search";
 
@@ -385,12 +386,16 @@ setFacets(page.facets);
                   : qs
                     ? Object.keys(qs).length
                     : 0;
+                const freshness = classifyFreshness(resolveReviewDate(program));
                 return (
                   <li className="panel program-card" key={program.id}>
                     <div className="card-top">
                       <CategoryIcon category={category || program.category} />
                       <span className={program.hasCheck ? "tag check-tag" : "tag"}>
                         {program.hasCheck ? `Private check · ${questionCount}q` : t("catalog.guidance_badge")}
+                      </span>
+                      <span className="tag" data-freshness={freshness.status}>
+                        {freshness.label}
                       </span>
                     </div>
                     <p className="card-meta">{program.region} <span aria-hidden="true">·</span> {program.category}</p>

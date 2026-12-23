@@ -40,13 +40,18 @@ func normalizeJurisdiction(jurisdiction string) string {
 }
 
 // BuildSchemeIndex builds an index grouped by
-// normalized jurisdiction.
+// normalized jurisdiction. Nil entries are skipped, so a
+// slice with gaps cannot panic the index or a later Screen.
 func BuildSchemeIndex(rps []*Rulepack) *SchemeIndex {
 	idx := &SchemeIndex{
 		ByJurisdiction: make(map[string][]*Rulepack),
 	}
 
 	for _, rp := range rps {
+		if rp == nil {
+			continue
+		}
+
 		jurisdiction := normalizeJurisdiction(
 			rp.Jurisdiction,
 		)

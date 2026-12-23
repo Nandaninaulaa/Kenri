@@ -64,3 +64,15 @@ tests:
       annual_family_income: 39001
       enrolled: true
     expect: ineligible
+  - name: one day before effective date is not in force
+    as_of: 2025-12-31
+    given:
+      annual_family_income: 39000
+      enrolled: true
+    expect: not_in_force
+  - name: on effective date is eligible
+    as_of: 2026-01-01
+    given:
+      annual_family_income: 39000
+      enrolled: true
+    expect: eligible

@@ -106,3 +106,10 @@ tests:
       annual_family_income: 500000
       enrolled: true
     expect: not_in_force
+  - name: on effective date is eligible
+    as_of: 2026-04-01
+    given:
+      dob: 2007-01-01
+      annual_family_income: 500000
+      enrolled: true
+    expect: eligible

@@ -76,3 +76,24 @@ tests:
       percentage_12th: 85
       enrolled: true
     expect: ineligible
+  - name: at merit percentile threshold is eligible
+    as_of: 2026-06-01
+    given:
+      annual_family_income: 450000
+      percentage_12th: 80
+      enrolled: true
+    expect: eligible
+  - name: one day before effective date is not in force
+    as_of: 2025-12-31
+    given:
+      annual_family_income: 450000
+      percentage_12th: 85
+      enrolled: true
+    expect: not_in_force
+  - name: on effective date is eligible
+    as_of: 2026-01-01
+    given:
+      annual_family_income: 450000
+      percentage_12th: 85
+      enrolled: true
+    expect: eligible

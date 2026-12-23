@@ -29,6 +29,9 @@ func main() {
 		os.Exit(1)
 	}
 	failed := false
+	totalRulepacks := 0
+	totalTests := 0
+	var totalStats mutationStats
 	for _, f := range files {
 		doc, err := rpfile.Load(f)
 		if err != nil {
@@ -36,6 +39,8 @@ func main() {
 			failed = true
 			continue
 		}
+		totalRulepacks++
+		totalTests += len(doc.Tests)
 		for _, tc := range doc.Tests {
 			for _, problem := range checkTestCase(doc, tc) {
 				fmt.Fprintf(os.Stderr, "FAIL %s [%s]: %s\n", f, tc.Name, problem)
@@ -43,12 +48,21 @@ func main() {
 			}
 		}
 		if *mutate {
-			for _, survived := range survivingMutants(doc) {
+			stats := survivingMutantsWithStats(doc)
+			totalStats.total += stats.total
+			totalStats.killed += stats.killed
+			totalStats.survived = append(totalStats.survived, stats.survived...)
+			for _, survived := range stats.survived {
 				fmt.Fprintf(os.Stderr, "SURVIVED MUTANT %s %s\n", f, survived)
 				failed = true
 			}
 		}
 		fmt.Printf("PASS %s (%d tests, mutate=%v)\n", f, len(doc.Tests), *mutate)
+	}
+	fmt.Printf("SUMMARY: %d rulepacks, %d tests\n", totalRulepacks, totalTests)
+	if *mutate {
+		fmt.Printf("MUTATION SUMMARY: %d mutants (%d killed, %d survived)\n",
+			totalStats.total, totalStats.killed, len(totalStats.survived))
 	}
 	if failed {
 		os.Exit(1)
@@ -128,32 +142,167 @@ func sortedKeys[V any](m map[string]V) []string {
 	return keys
 }
 
-// survivingMutants perturbs every parameter value in turn and reports the
-// mutants no embedded test can distinguish from the original. The document
-// is restored after each mutant.
+type mutationStats struct {
+	total    int
+	killed   int
+	survived []string
+}
+
+type opMutant struct {
+	from string
+	to   string
+	expr string
+}
+
+// survivingMutants perturbs every parameter value, comparison operator, and
+// effective-date boundary in turn and reports mutants no test distinguishes.
 func survivingMutants(doc *rpfile.Document) []string {
-	var survived []string
+	return survivingMutantsWithStats(doc).survived
+}
+
+func survivingMutantsWithStats(doc *rpfile.Document) mutationStats {
+	var stats mutationStats
+	if doc == nil {
+		return stats
+	}
+
+	evalMutant := func(label string, mutate func(), restore func()) {
+		stats.total++
+		mutate()
+		defer restore()
+		killed := false
+		for _, tc := range doc.Tests {
+			if len(checkTestCase(doc, tc)) > 0 {
+				killed = true
+				break
+			}
+		}
+		if killed {
+			stats.killed++
+		} else {
+			stats.survived = append(stats.survived, label)
+		}
+	}
+
+	// 1. Parameter value boundary mutations.
 	for pi := range doc.Rulepack.Parameters {
 		param := &doc.Rulepack.Parameters[pi]
 		for vi := range param.Values {
 			orig := param.Values[vi].Value
 			for _, mutant := range mutateValue(orig, param.Type) {
-				param.Values[vi].Value = mutant
-				killed := false
-				for _, tc := range doc.Tests {
-					if len(checkTestCase(doc, tc)) > 0 {
-						killed = true
-						break
-					}
-				}
-				if !killed {
-					survived = append(survived, fmt.Sprintf("param=%s (%v -> %v)", param.ID, orig, mutant))
-				}
+				m := mutant
+				label := fmt.Sprintf("param=%s (%v -> %v)", param.ID, orig, m)
+				evalMutant(label, func() { param.Values[vi].Value = m }, func() { param.Values[vi].Value = orig })
 			}
-			param.Values[vi].Value = orig
 		}
 	}
-	return survived
+
+	// 2. Comparison operator mutations on criteria and derived expressions.
+	for ci := range doc.Rulepack.Criteria {
+		crit := &doc.Rulepack.Criteria[ci]
+		if crit.When == "" {
+			continue
+		}
+		orig := crit.When
+		for _, om := range operatorMutants(orig) {
+			next := om.expr
+			label := fmt.Sprintf("criterion=%s (%s -> %s)", crit.ID, om.from, om.to)
+			evalMutant(label, func() { crit.When = next }, func() { crit.When = orig })
+		}
+	}
+	for di := range doc.Rulepack.Derived {
+		drv := &doc.Rulepack.Derived[di]
+		if drv.Expr == "" {
+			continue
+		}
+		orig := drv.Expr
+		for _, om := range operatorMutants(orig) {
+			next := om.expr
+			label := fmt.Sprintf("derived=%s (%s -> %s)", drv.ID, om.from, om.to)
+			evalMutant(label, func() { drv.Expr = next }, func() { drv.Expr = orig })
+		}
+	}
+
+	// 3. Effective-date boundary mutations (-1 day, +1 day).
+	if doc.Rulepack.Effective.From != "" {
+		orig := doc.Rulepack.Effective.From
+		for _, next := range shiftISODate(orig) {
+			n := next
+			label := fmt.Sprintf("effective.from (%s -> %s)", orig, n)
+			evalMutant(label, func() { doc.Rulepack.Effective.From = n }, func() { doc.Rulepack.Effective.From = orig })
+		}
+	}
+	if doc.Rulepack.Effective.To != nil && *doc.Rulepack.Effective.To != "" {
+		orig := *doc.Rulepack.Effective.To
+		for _, next := range shiftISODate(orig) {
+			n := next
+			label := fmt.Sprintf("effective.to (%s -> %s)", orig, n)
+			evalMutant(label, func() { *doc.Rulepack.Effective.To = n }, func() { *doc.Rulepack.Effective.To = orig })
+		}
+	}
+
+	return stats
+}
+
+// shiftISODate returns -1 day and +1 day neighbours for a valid YYYY-MM-DD date.
+func shiftISODate(raw string) []string {
+	d, err := time.Parse(time.DateOnly, strings.TrimSpace(raw))
+	if err != nil {
+		return nil
+	}
+	return []string{
+		d.AddDate(0, 0, -1).Format(time.DateOnly),
+		d.AddDate(0, 0, 1).Format(time.DateOnly),
+	}
+}
+
+// operatorMutants flips one comparison operator at a time (< <-> <=, > <-> >=,
+// == <-> !=) while ignoring string literals.
+func operatorMutants(expr string) []opMutant {
+	var out []opMutant
+	var quote byte
+	for i := 0; i < len(expr); i++ {
+		ch := expr[i]
+		if quote != 0 {
+			if ch == quote {
+				quote = 0
+			}
+			continue
+		}
+		if ch == '"' || ch == '\'' {
+			quote = ch
+			continue
+		}
+		if i+1 < len(expr) {
+			two := expr[i : i+2]
+			var repl string
+			switch two {
+			case "<=":
+				repl = "<"
+			case ">=":
+				repl = ">"
+			case "==":
+				repl = "!="
+			case "!=":
+				repl = "=="
+			}
+			if repl != "" {
+				out = append(out, opMutant{
+					from: two,
+					to:   repl,
+					expr: expr[:i] + repl + expr[i+2:],
+				})
+				i++
+				continue
+			}
+		}
+		if ch == '<' {
+			out = append(out, opMutant{from: "<", to: "<=", expr: expr[:i] + "<=" + expr[i+1:]})
+		} else if ch == '>' {
+			out = append(out, opMutant{from: ">", to: ">=", expr: expr[:i] + ">=" + expr[i+1:]})
+		}
+	}
+	return out
 }
 
 // mutateValue returns boundary neighbours for a parameter value. Money and

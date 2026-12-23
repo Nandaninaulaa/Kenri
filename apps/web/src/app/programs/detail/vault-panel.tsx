@@ -24,6 +24,7 @@ import {
 type Props = {
   formRef: RefObject<HTMLFormElement | null>;
   checkId: string;
+  programTitle?: string;
   inputIds: string[];
   ready: boolean;
   onRestore: (count: number) => void;
@@ -32,6 +33,26 @@ type Props = {
 type AnyVaultEnvelope = VaultEnvelope | DualSlotVaultEnvelope;
 
 const PRF_SALT = new TextEncoder().encode("kenri-webauthn-prf-salt-v1");
+
+type PrfSupport = "checking" | "supported" | "unsupported";
+
+async function detectPrfSupport(): Promise<boolean> {
+  if (typeof window === "undefined" || !window.PublicKeyCredential || !navigator.credentials?.create) {
+    return false;
+  }
+  const getClientCapabilities = (window.PublicKeyCredential as unknown as {
+    getClientCapabilities?: () => Promise<Record<string, unknown>>;
+  }).getClientCapabilities;
+  if (typeof getClientCapabilities === "function") {
+    try {
+      const caps = await getClientCapabilities.call(window.PublicKeyCredential);
+      if (typeof caps?.["extension:prf"] === "boolean") return caps["extension:prf"];
+    } catch {
+      // fall through to basic WebAuthn availability
+    }
+  }
+  return true;
+}
 
 function extractPrfBytes(credential: PublicKeyCredential | null): Uint8Array {
   const prfResults = (
@@ -108,16 +129,18 @@ function envelopeSupportsPRF(envelope: AnyVaultEnvelope | null): boolean {
   return (envelope as VaultEnvelope).kdf === "HKDF-SHA256-PRF";
 }
 
-export function VaultPanel({ formRef, checkId, inputIds, ready, onRestore }: Props) {
+export function VaultPanel({ formRef, checkId, programTitle, inputIds, ready, onRestore }: Props) {
   const [passphrase, setPassphrase] = useState("");
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [savedKeys, setSavedKeys] = useState<string[]>([]);
   const [hasPrfUnlock, setHasPrfUnlock] = useState(false);
+  const [prfSupport, setPrfSupport] = useState<PrfSupport>("checking");
   const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
   // Answers are stored per checker: the same input name can mean a different limit elsewhere.
   const key = `answers:${checkId}`;
+  const currentLabel = programTitle || checkId;
 
   const refreshKeys = useCallback(async () => {
     try {
@@ -136,6 +159,14 @@ export function VaultPanel({ formRef, checkId, inputIds, ready, onRestore }: Pro
   useEffect(() => {
     void refreshKeys();
   }, [refreshKeys]);
+
+  useEffect(() => {
+    let active = true;
+    void detectPrfSupport().then((supported) => {
+      if (active) setPrfSupport(supported ? "supported" : "unsupported");
+    });
+    return () => { active = false; };
+  }, []);
 
   async function attempt(action: () => Promise<string>, failure: string) {
     setBusy(true);
@@ -264,15 +295,19 @@ export function VaultPanel({ formRef, checkId, inputIds, ready, onRestore }: Pro
     <details className="panel">
       <summary>Save my answers on this device (optional)</summary>
       <p className="muted">Answers are encrypted with your passphrase and never uploaded. A forgotten passphrase cannot be recovered.</p>
+      <p className="muted">Program: <strong>{currentLabel}</strong></p>
+      <p className="muted">
+        Passkey support: {prfSupport === "checking" ? "Checking…" : prfSupport === "supported" ? "Available on this browser." : "Not detected on this browser; use a passphrase."}
+      </p>
       <label className="question">
         Passphrase (at least 8 characters to save)
         <input type="password" autoComplete="off" value={passphrase} onChange={(event) => setPassphrase(event.target.value)} />
       </label>
       <div className="actions">
         <button type="button" className="secondary" disabled={busy || !ready || passphrase.length < 8} onClick={save}>Save answers</button>
-        <button type="button" className="secondary" disabled={busy || !ready} onClick={saveWithPasskey}>Save with passkey</button>
+        <button type="button" className="secondary" disabled={busy || !ready || prfSupport === "unsupported"} onClick={saveWithPasskey}>Save with passkey</button>
         <button type="button" className="secondary" disabled={busy || !ready || !passphrase} onClick={unlock}>Unlock saved answers</button>
-        <button type="button" className="secondary" disabled={busy || !ready || !hasPrfUnlock} onClick={unlockWithPasskey}>Unlock with passkey</button>
+        <button type="button" className="secondary" disabled={busy || !ready || !hasPrfUnlock || prfSupport === "unsupported"} onClick={unlockWithPasskey}>Unlock with passkey</button>
         <button type="button" className="secondary" disabled={busy} onClick={() => setConfirming(true)}>Clear local vault</button>
       </div>
       {confirming && (
@@ -286,27 +321,31 @@ export function VaultPanel({ formRef, checkId, inputIds, ready, onRestore }: Pro
         <div className="workspace-actions">
           <h3>Saved checks on this device</h3>
           <ul>
-            {savedKeys.map((entryKey) => (
-              <li key={entryKey}>
-                <span>{entryKey.replace(/^answers:/, "")}</span>{" "}
-                {confirmDeleteKey === entryKey ? (
-                  <>
-                    <button type="button" className="secondary" disabled={busy} onClick={() => deleteOne(entryKey)}>Confirm delete</button>
-                    <button type="button" className="secondary" onClick={() => setConfirmDeleteKey(null)}>Cancel</button>
-                  </>
-                ) : (
-                  <button
-                    type="button"
-                    className="secondary"
-                    disabled={busy}
-                    aria-label={`Delete saved answers for ${entryKey.replace(/^answers:/, "")}`}
-                    onClick={() => setConfirmDeleteKey(entryKey)}
-                  >
-                    Delete
-                  </button>
-                )}
-              </li>
-            ))}
+            {savedKeys.map((entryKey) => {
+              const entryId = entryKey.replace(/^answers:/, "");
+              const label = entryKey === key ? currentLabel : entryId;
+              return (
+                <li key={entryKey}>
+                  <span>{label}</span>{" "}
+                  {confirmDeleteKey === entryKey ? (
+                    <>
+                      <button type="button" className="secondary" disabled={busy} onClick={() => deleteOne(entryKey)}>Confirm delete</button>
+                      <button type="button" className="secondary" onClick={() => setConfirmDeleteKey(null)}>Cancel</button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      className="secondary"
+                      disabled={busy}
+                      aria-label={`Delete saved answers for ${label}`}
+                      onClick={() => setConfirmDeleteKey(entryKey)}
+                    >
+                      Delete
+                    </button>
+                  )}
+                </li>
+              );
+            })}
           </ul>
         </div>
       )}

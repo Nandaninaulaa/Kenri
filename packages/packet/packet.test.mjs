@@ -5,6 +5,8 @@ import { buildDeadlineICS } from './ics.mjs';
 import { mapProfileToForm } from './form_fill.mjs';
 import { buildPrintablePacket, buildPrintablePacketHtml, escapeHtml, safeHttpUrl } from './pdf_export.mjs';
 import fs from 'node:fs';
+import { serializeEligibilityReceipt } from './eligibility_receipt.mjs';
+import { generateReceiptKeyPair, signEligibilityReceipt } from '../consent/receipts.mjs';
 
 test('buildChecklist extracts verify items with source and clause', () => {
   const res = buildChecklist({
@@ -176,4 +178,16 @@ test('buildPrintablePacketHtml rejects a missing decision and escapeHtml is tota
   assert.throws(() => buildPrintablePacketHtml('nope'), TypeError);
   assert.equal(escapeHtml(null), '');
   assert.equal(escapeHtml(`<a href="x">'&'</a>`), '&lt;a href=&quot;x&quot;&gt;&#39;&amp;&#39;&lt;/a&gt;');
+});
+
+test('serializeEligibilityReceipt rejects a private JWK', async () => {
+  const keys = await generateReceiptKeyPair();
+  const receipt = await signEligibilityReceipt(keys.privateKey, {
+    scheme_id: 'sample.scheme', version: '1.0', rulepack_digest: 'a'.repeat(64),
+    decision_digest: 'b'.repeat(64), outcome: 'eligible', as_of: '2026-12-19',
+  });
+  const publicJwk = await globalThis.crypto.subtle.exportKey('jwk', keys.publicKey);
+  // Same coordinates plus a private scalar: a private JWK passed by mistake.
+  assert.throws(() => serializeEligibilityReceipt(receipt, { ...publicJwk, d: 'c2VjcmV0' }), TypeError);
+  assert.ok(JSON.parse(serializeEligibilityReceipt(receipt, publicJwk)).public_key);
 });

@@ -133,6 +133,9 @@ export async function importReceiptPublicKeyJwk(jwk) {
       typeof jwk.x !== 'string' || typeof jwk.y !== 'string') {
     throw new TypeError('Expected a P-256 public JWK');
   }
+  if ('d' in jwk) {
+    throw new TypeError('Refusing to import a private key where a public key is required');
+  }
   return subtle().importKey('jwk', { kty: 'EC', crv: 'P-256', x: jwk.x, y: jwk.y },
     { name: 'ECDSA', namedCurve: 'P-256' }, true, ['verify']);
 }

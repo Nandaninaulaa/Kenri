@@ -86,3 +86,18 @@ func TestScreenInputPolicies(t *testing.T) {
 		})
 	}
 }
+
+func TestBuildSchemeIndexSkipsNilRulepacks(t *testing.T) {
+	rp := &Rulepack{Jurisdiction: " in-ka "}
+
+	idx := BuildSchemeIndex([]*Rulepack{nil, rp, nil})
+
+	want := map[string][]*Rulepack{"IN-KA": {rp}}
+	if !reflect.DeepEqual(idx.ByJurisdiction, want) {
+		t.Fatalf("unexpected index: got %v, want %v", idx.ByJurisdiction, want)
+	}
+
+	if got := BuildSchemeIndex([]*Rulepack{nil}).ByJurisdiction; len(got) != 0 {
+		t.Fatalf("an all-nil slice must give an empty index, got %v", got)
+	}
+}

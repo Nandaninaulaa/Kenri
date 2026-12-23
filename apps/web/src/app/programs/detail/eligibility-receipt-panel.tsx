@@ -1,6 +1,7 @@
 "use client";
 
 import { useRef, useState, type ChangeEvent } from "react";
+import { triggerBlobDownload } from "../../../lib/download";
 import type { WasmDecision } from "../../../lib/wasm-engine";
 import {
   generateReceiptKeyPair, signEligibilityReceipt, verifyEligibilityReceipt,
@@ -14,12 +15,7 @@ import {
 } from "../../../../../../packages/packet/eligibility_receipt.mjs";
 
 function downloadReceipt(json: string) {
-  const url = URL.createObjectURL(new Blob([json], { type: "application/json" }));
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = "kenri-eligibility-receipt.json";
-  link.click();
-  URL.revokeObjectURL(url);
+  triggerBlobDownload("kenri-eligibility-receipt.json", "application/json", json);
 }
 
 export function EligibilityReceiptPanel({ decision }: { decision: WasmDecision }) {
@@ -151,12 +147,7 @@ export function EligibilityReceiptPanel({ decision }: { decision: WasmDecision }
   }
 
   function downloadEncrypted() {
-    const url = URL.createObjectURL(new Blob([encryptedPayload], { type: "application/json" }));
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = "kenri-encrypted-receipt.json";
-    link.click();
-    URL.revokeObjectURL(url);
+    triggerBlobDownload("kenri-encrypted-receipt.json", "application/json", encryptedPayload);
   }
 
   return (

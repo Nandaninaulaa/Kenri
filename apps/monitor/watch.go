@@ -148,11 +148,13 @@ func DiffWatch(state *WatchState, observations []Observation, now time.Time) []W
 			Digest: obs.Digest, ETag: obs.ETag, LastModified: obs.LastMod,
 			ReviewDue: obs.ReviewDue, CheckedAt: now.UTC().Format(time.RFC3339),
 		}
-		if entry.ETag == "" {
-			entry.ETag = prev.ETag
-		}
-		if entry.LastModified == "" {
-			entry.LastModified = prev.LastModified
+		if prev.Digest == obs.Digest {
+			if entry.ETag == "" {
+				entry.ETag = prev.ETag
+			}
+			if entry.LastModified == "" {
+				entry.LastModified = prev.LastModified
+			}
 		}
 		if entry.ReviewDue == "" {
 			entry.ReviewDue = prev.ReviewDue

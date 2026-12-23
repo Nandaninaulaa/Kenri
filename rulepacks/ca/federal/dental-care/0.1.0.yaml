@@ -114,3 +114,12 @@ tests:
       income_below_limit: true
       tax_residency: true
     expect: ineligible
+  - name: One day before effective date is not in force
+    as_of: 2026-12-05
+    given:
+      other_private_coverage: false
+      no_own_pension_coverage: true
+      tax_returns_filed: true
+      income_below_limit: true
+      tax_residency: true
+    expect: not_in_force

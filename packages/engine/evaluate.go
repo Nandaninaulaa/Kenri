@@ -31,6 +31,7 @@ func (c *CompiledRulepack) Evaluate(in Inputs, asOf string, opt Options) (Decisi
 	if err := c.validateInputs(in); err != nil {
 		return Decision{}, err
 	}
+	in = withoutReservedAsOf(in)
 
 	dec := Decision{
 		SchemeID:       rp.ID,
@@ -176,6 +177,23 @@ const decisionDigestDomain = "kenri:decision_digest:v1\x00"
 // criterion results, verify list, and assurance — not just the outcome.
 // It uses an explicit domain-separation prefix so unrelated JSON hashes
 // cannot collide with a decision digest.
+// withoutReservedAsOf drops a caller-supplied "as_of" binding. The engine
+// binds as_of to the evaluation date itself, as Screen and ScreenExplicit do
+// (reservedScreenInputs), so a caller input must not override it inside
+// expressions or change the decision digest. The caller's map is not modified.
+func withoutReservedAsOf(in Inputs) Inputs {
+	if _, ok := in["as_of"]; !ok {
+		return in
+	}
+	out := make(Inputs, len(in)-1)
+	for k, v := range in {
+		if k != "as_of" {
+			out[k] = v
+		}
+	}
+	return out
+}
+
 func computeDecisionDigest(rpDigest string, in Inputs, asOf string, dec *Decision) string {
 	keys := make([]string, 0, len(in))
 	for k := range in {

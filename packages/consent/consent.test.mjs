@@ -13,7 +13,7 @@ import {
   VAULT_VERSION_DUAL,
   MIN_PBKDF2_ITERATIONS,
 } from './vault.mjs';
-import { generateReceiptKeyPair, signReceipt, verifyReceipt } from './receipts.mjs';
+import { generateReceiptKeyPair, signReceipt, verifyReceipt, importReceiptPublicKeyJwk } from './receipts.mjs';
 import { looksLikeNationalId } from './guard.mjs';
 import { MockClaimProvider, computeDecisionAssurance } from './claims.mjs';
 import {
@@ -265,6 +265,30 @@ test('MockClaimProvider rejects expired receipts and out-of-scope fields', async
   );
 });
 
+test('MockClaimProvider fails closed on a missing or non-array scope and a malformed expires_at', async () => {
+  const kp = await generateReceiptKeyPair();
+  const provider = new MockClaimProvider();
+  const request = async (payload) =>
+    provider.request(['annual_family_income'], await signReceipt(kp.privateKey, payload), kp.publicKey, {});
+
+  await assert.rejects(() => request({ issued_at: '2026-12-02T00:00:00Z' }), /scope must be an array/);
+  await assert.rejects(
+    () => request({ scope: 'annual_family_income', issued_at: '2026-12-02T00:00:00Z' }),
+    /scope must be an array/,
+  );
+  await assert.rejects(
+    () => request({ scope: ['annual_family_income'], issued_at: '2026-12-02T00:00:00Z', expires_at: 'not-a-date' }),
+    /invalid expires_at/,
+  );
+  await assert.rejects(
+    () => request({ scope: ['annual_family_income'], issued_at: '2026-12-02T00:00:00Z', expires_at: 4102444800000 }),
+    /invalid expires_at/,
+  );
+  // A well-formed receipt without expires_at is still accepted.
+  const claims = await request({ scope: ['annual_family_income'], issued_at: '2026-12-02T00:00:00Z' });
+  assert.equal(claims.length, 1);
+});
+
 test('national identifier guard ignores 9-digit numbers SSA never issues', () => {
   for (const s of ['000123456', '666123456', '900123456', '123006789', '123450000']) {
     assert.equal(looksLikeNationalId(s), null, s);
@@ -322,4 +346,12 @@ test('dual-slot vault protects one DEK with independent passphrase and PRF slots
   const corruptPass = { ...env, slots: { ...env.slots, passphrase: { ...env.slots.passphrase, wrapped_dek: btoa('bad') } } };
   assert.deepEqual(await decryptVaultDualSlotWithPRF(prf, corruptPass), profile);
   await assert.rejects(() => decryptVaultDualSlotWithPassphrase('correct-horse-battery-staple', corruptPass));
+});
+
+test('importReceiptPublicKeyJwk rejects a private JWK', async () => {
+  const keys = await generateReceiptKeyPair();
+  const publicJwk = await globalThis.crypto.subtle.exportKey('jwk', keys.publicKey);
+  // Same coordinates plus a private scalar: a private JWK passed by mistake.
+  await assert.rejects(importReceiptPublicKeyJwk({ ...publicJwk, d: 'c2VjcmV0' }), TypeError);
+  assert.ok(await importReceiptPublicKeyJwk(publicJwk));
 });

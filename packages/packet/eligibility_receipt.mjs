@@ -15,6 +15,9 @@ export function serializeEligibilityReceipt(receipt, publicJwk) {
       typeof publicJwk.x !== 'string' || typeof publicJwk.y !== 'string') {
     throw new TypeError('Expected a public P-256 JWK');
   }
+  if ('d' in publicJwk) {
+    throw new TypeError('Refusing to serialize a private key where a public key is required');
+  }
   const key = Object.fromEntries(KEY_FIELDS.map((field) => [field, publicJwk[field]]));
   return canonicalJson({ alg: 'ES256', payload: receipt.payload, signature: receipt.signature, public_key: key });
 }

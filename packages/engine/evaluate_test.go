@@ -167,3 +167,45 @@ func TestParseDecimalExactness(t *testing.T) {
 		t.Fatalf("0.1+0.2 = %v, %v", sum, err)
 	}
 }
+
+// A caller input named "as_of" must not override the evaluation date that the
+// engine binds to as_of (issue #284): years_between(dob, as_of) and the
+// decision digest must match an evaluation without that input.
+func TestEvaluateIgnoresCallerSuppliedAsOf(t *testing.T) {
+	compiled, err := Compile(sampleRulepack())
+	if err != nil {
+		t.Fatalf("compile: %v", err)
+	}
+	// Age 16 on 2026-06-01, so age-min fails without the override.
+	base := Inputs{"dob": "2009-06-02", "annual_family_income": 500000, "enrolled": true}
+	want, err := compiled.Evaluate(base, "2026-06-01", Options{})
+	if err != nil {
+		t.Fatalf("evaluate: %v", err)
+	}
+	if want.Outcome != OutcomeIneligible {
+		t.Fatalf("expected ineligible without override, got %s", want.Outcome)
+	}
+
+	for _, override := range []string{"2030-01-01", "1999-01-01"} {
+		in := Inputs{"as_of": override}
+		for k, v := range base {
+			in[k] = v
+		}
+		got, err := compiled.Evaluate(in, "2026-06-01", Options{})
+		if err != nil {
+			t.Fatalf("evaluate with as_of %s: %v", override, err)
+		}
+		if got.Outcome != want.Outcome {
+			t.Errorf("as_of %s: outcome %s, want %s", override, got.Outcome, want.Outcome)
+		}
+		if got.DecisionDigest != want.DecisionDigest {
+			t.Errorf("as_of %s: decision digest changed", override)
+		}
+		if got.AsOf != "2026-06-01" {
+			t.Errorf("as_of %s: Decision.AsOf = %s", override, got.AsOf)
+		}
+		if in["as_of"] != override {
+			t.Errorf("caller's inputs were modified")
+		}
+	}
+}

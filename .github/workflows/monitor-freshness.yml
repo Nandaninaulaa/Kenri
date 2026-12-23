@@ -4,8 +4,7 @@ on:
   schedule:
     - cron: "15 4 * * *"
 
-permissions:
-  contents: read
+permissions: {}
 
 concurrency:
   group: monitor-live-programs
@@ -20,10 +19,15 @@ jobs:
     runs-on: ubuntu-latest
     environment: production
     timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
     env:
       SUPABASE_URL: ${{ vars.SUPABASE_URL }}
       SUPABASE_PUBLISHABLE_KEY: ${{ secrets.SUPABASE_PUBLISHABLE_KEY }}
       MONITOR_ALLOWED_HOSTS: ${{ vars.MONITOR_ALLOWED_HOSTS }}
+      GH_TOKEN: ${{ github.token }}
+      MONITOR_STATE_PATH: .monitor-cache/state.json
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -31,20 +35,60 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: "1.23"
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .monitor-cache
+          key: monitor-state-${{ github.ref_name }}-${{ github.run_id }}
+          restore-keys: |
+            monitor-state-${{ github.ref_name }}-
       - name: Check live programs for review_by and source changes
+        id: monitor
         shell: bash
         run: |
           set -o pipefail
+          mkdir -p .monitor-cache
           status=0
+          output_file=".monitor-cache/report.txt"
+          if [ -n "$MONITOR_ALLOWED_HOSTS" ]; then
+            go run ./apps/monitor/cmd/monitor --live --fail-on-alerts --allowed-hosts "$MONITOR_ALLOWED_HOSTS" --state "$MONITOR_STATE_PATH" > "$output_file" 2>&1 || status=$?
+          else
+            go run ./apps/monitor/cmd/monitor --fail-on-alerts --state "$MONITOR_STATE_PATH" > "$output_file" 2>&1 || status=$?
+          fi
           {
             echo "## Live program freshness monitor"
             echo ""
             echo '~~~text'
-            if [ -n "$MONITOR_ALLOWED_HOSTS" ]; then
-              go run ./apps/monitor/cmd/monitor --live --allowed-hosts "$MONITOR_ALLOWED_HOSTS" || status=$?
-            else
-              go run ./apps/monitor/cmd/monitor || status=$?
-            fi
+            cat "$output_file"
             echo '~~~'
-            exit "$status"
           } | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "exit_code=$status" >> "$GITHUB_OUTPUT"
+          exit 0
+      - name: Create or update deduplicated freshness tracking issue
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          marker="<!-- kenri-monitor-freshness -->"
+          title="Live program freshness alerts"
+          exit_code="${{ steps.monitor.outputs.exit_code }}"
+          existing=$(gh issue list --state open --search "$marker in:body" --json number --jq '.[0].number // empty')
+          if [ "$exit_code" != "0" ]; then
+            body_file=".monitor-cache/issue-body.md"
+            {
+              echo "$marker"
+              echo "Automated freshness monitor detected source drift, review_by alerts, or check errors."
+              echo ""
+              echo '~~~text'
+              cat .monitor-cache/report.txt
+              echo '~~~'
+            } > "$body_file"
+            if [ -n "$existing" ]; then
+              gh issue edit "$existing" --body-file "$body_file"
+            else
+              gh issue create --title "$title" --body-file "$body_file"
+            fi
+            exit "$exit_code"
+          fi
+          if [ -n "$existing" ]; then
+            gh issue close "$existing" --comment "All tracked freshness alerts have resolved."
+          fi

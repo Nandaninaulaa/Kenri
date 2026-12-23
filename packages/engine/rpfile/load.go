@@ -178,6 +178,8 @@ func Load(path string) (*Document, error) {
 					cur.Type = unquote(v)
 				case "currency":
 					cur.Currency = unquote(v)
+				case "pii":
+					cur.PII = unquote(v)
 				case "mutable":
 					cur.Mutable = v == "true"
 				case "ask":
@@ -211,6 +213,8 @@ func Load(path string) (*Document, error) {
 						cur.ID = unquote(v)
 					case "type":
 						cur.Type = unquote(v)
+					case "currency":
+						cur.Currency = unquote(v)
 					case "source":
 						cur.Source = unquote(v)
 					case "clause":
@@ -298,7 +302,12 @@ func Load(path string) (*Document, error) {
 	return doc, nil
 }
 
-// Lint validates structural, citation, and duplicate-ID invariants.
+// Lint validates structural, citation, and duplicate-ID invariants. It also
+// runs engine.Compile so expression syntax errors, duplicate derived ids,
+// derived cycles, and require/exclude criteria without a when clause are
+// reported, validates ISO calendar dates, detects overlapping
+// parameter.values intervals, and checks that non-draft source references
+// resolve to doc.Sources.
 func Lint(doc *Document) []string {
 	var errs []string
 	rp := doc.Rulepack
@@ -307,9 +316,30 @@ func Lint(doc *Document) []string {
 	}
 	if rp.Effective.From == "" {
 		errs = append(errs, "effective.from is required")
+	} else if !isISODate(rp.Effective.From) {
+		errs = append(errs, fmt.Sprintf("effective.from %q is not a valid ISO calendar date", rp.Effective.From))
 	}
-	if rp.Effective.To != nil && *rp.Effective.To < rp.Effective.From {
-		errs = append(errs, "effective.to precedes effective.from")
+	if rp.Effective.To != nil {
+		to := *rp.Effective.To
+		switch {
+		case !isISODate(to):
+			errs = append(errs, fmt.Sprintf("effective.to %q is not a valid ISO calendar date", to))
+		case rp.Effective.From != "" && isISODate(rp.Effective.From) && to < rp.Effective.From:
+			errs = append(errs, "effective.to precedes effective.from")
+		}
+	}
+	for _, f := range []struct{ name, value string }{
+		{"review_due", doc.ReviewDue},
+		{"review_by", doc.ReviewBy},
+	} {
+		if f.value != "" && !isISODate(f.value) {
+			errs = append(errs, fmt.Sprintf("%s %q is not a valid ISO calendar date", f.name, f.value))
+		}
+	}
+	for i, s := range doc.Sources {
+		if s.Retrieved != "" && !isISODate(s.Retrieved) {
+			errs = append(errs, fmt.Sprintf("source %q retrieved %q is not a valid ISO calendar date", sourceLabel(s, i), s.Retrieved))
+		}
 	}
 	seenInputs := map[string]bool{}
 	for _, in := range rp.Inputs {
@@ -324,12 +354,31 @@ func Lint(doc *Document) []string {
 	for _, in := range rp.Inputs {
 		declared[in.ID] = true
 	}
+	sources := map[string]bool{}
+	for _, s := range doc.Sources {
+		if s.ID != "" {
+			sources[s.ID] = true
+		}
+	}
+	nonDraft := rp.Status != "draft"
 	for _, p := range rp.Parameters {
 		declared[p.ID] = true
-		for _, pv := range p.Values {
+		for i, pv := range p.Values {
+			fromOK := pv.From == "" || isISODate(pv.From)
+			toOK := pv.To == "" || isISODate(pv.To)
+			if !fromOK {
+				errs = append(errs, fmt.Sprintf("parameter %q value %d from %q is not a valid ISO calendar date", p.ID, i+1, pv.From))
+			}
+			if !toOK {
+				errs = append(errs, fmt.Sprintf("parameter %q value %d to %q is not a valid ISO calendar date", p.ID, i+1, pv.To))
+			}
 			if pv.To != "" && pv.From != "" && pv.To < pv.From {
 				errs = append(errs, fmt.Sprintf("parameter %q value to %s precedes from %s", p.ID, pv.To, pv.From))
 			}
+		}
+		errs = append(errs, overlappingParameterValues(p)...)
+		if nonDraft && p.Source != "" && !sources[p.Source] {
+			errs = append(errs, fmt.Sprintf("non-draft parameter %q references unknown source %q", p.ID, p.Source))
 		}
 	}
 	for _, d := range rp.Derived {
@@ -346,8 +395,11 @@ func Lint(doc *Document) []string {
 			errs = append(errs, fmt.Sprintf("duplicate criterion id %q", c.ID))
 		}
 		seenCrit[c.ID] = true
-		if rp.Status != "draft" && (c.Source == "" || c.Clause == "") {
+		if nonDraft && (c.Source == "" || c.Clause == "") {
 			errs = append(errs, fmt.Sprintf("non-draft criterion %q missing source/clause", c.ID))
+		}
+		if nonDraft && c.Source != "" && !sources[c.Source] {
+			errs = append(errs, fmt.Sprintf("non-draft criterion %q references unknown source %q", c.ID, c.Source))
 		}
 		for _, id := range extractIdentifiers(c.When) {
 			if !declared[id] {
@@ -355,10 +407,113 @@ func Lint(doc *Document) []string {
 			}
 		}
 	}
+	for i, tc := range doc.Tests {
+		if tc.AsOf != "" && !isISODate(tc.AsOf) {
+			errs = append(errs, fmt.Sprintf("test %q as_of %q is not a valid ISO calendar date", testLabel(tc, i), tc.AsOf))
+		}
+	}
 	if len(doc.Tests) == 0 {
 		errs = append(errs, "at least one test case is required")
 	}
+	if _, err := engine.Compile(&doc.Rulepack); err != nil {
+		errs = append(errs, fmt.Sprintf("compile: %v", err))
+	}
 	return errs
+}
+
+func sourceLabel(s SourceMetadata, i int) string {
+	if s.ID != "" {
+		return s.ID
+	}
+	return "#" + strconv.Itoa(i+1)
+}
+
+func testLabel(tc TestCase, i int) string {
+	if tc.Name != "" {
+		return tc.Name
+	}
+	return "#" + strconv.Itoa(i+1)
+}
+
+// overlappingParameterValues reports pairs of a parameter's values whose
+// inclusive [from, to] intervals share at least one day. An empty to is
+// open-ended; intervals with a missing from or a malformed/inverted bound are
+// skipped so the
+// dedicated date checks own those errors.
+func overlappingParameterValues(p engine.ParameterSpec) []string {
+	type span struct {
+		from, to string
+		idx      int
+	}
+	var spans []span
+	for i, pv := range p.Values {
+		if pv.From == "" || !isISODate(pv.From) {
+			continue
+		}
+		if pv.To != "" && (!isISODate(pv.To) || pv.To < pv.From) {
+			continue
+		}
+		spans = append(spans, span{from: pv.From, to: pv.To, idx: i + 1})
+	}
+	var errs []string
+	for i := 0; i < len(spans); i++ {
+		for j := i + 1; j < len(spans); j++ {
+			a, b := spans[i], spans[j]
+			if a.from > b.from {
+				a, b = b, a
+			}
+			if a.to == "" || b.from <= a.to {
+				errs = append(errs, fmt.Sprintf("parameter %q values %d and %d have overlapping intervals (%s..%s and %s..%s)",
+					p.ID, a.idx, b.idx, a.from, openEnd(a.to), b.from, openEnd(b.to)))
+			}
+		}
+	}
+	return errs
+}
+
+func openEnd(to string) string {
+	if to == "" {
+		return "open"
+	}
+	return to
+}
+
+// isISODate reports whether s is a calendar date in strict YYYY-MM-DD form,
+// including Gregorian leap-day rules. Unlike time parsing it rejects
+// unpadded months/days and trailing time components.
+func isISODate(s string) bool {
+	if len(s) != 10 || s[4] != '-' || s[7] != '-' {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if i == 4 || i == 7 {
+			continue
+		}
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	y, _ := strconv.Atoi(s[0:4])
+	m, _ := strconv.Atoi(s[5:7])
+	d, _ := strconv.Atoi(s[8:10])
+	if y == 0 || m < 1 || m > 12 || d < 1 {
+		return false
+	}
+	return d <= daysInMonth(y, m)
+}
+
+func daysInMonth(y, m int) int {
+	switch m {
+	case 4, 6, 9, 11:
+		return 30
+	case 2:
+		if y%400 == 0 || (y%4 == 0 && y%100 != 0) {
+			return 29
+		}
+		return 28
+	default:
+		return 31
+	}
 }
 
 // LintCorpus checks cross-version invariants such as non-overlapping effective intervals.
@@ -491,13 +646,52 @@ func parseScalar(v string) any {
 	if n, err := strconv.ParseInt(v, 10, 64); err == nil {
 		return n
 	}
-	// Decimal-looking scalars become float64 so float parameters are
-	// visible to tooling (e.g. rulepack-test --mutate) instead of hiding
-	// as strings. Dates (2026-04-01) never parse as floats and stay strings.
-	if strings.ContainsAny(v, ".eE") {
+	// Decimal-looking scalars become exact engine.Decimal values so authored
+	// decimals (0.1, 1.5) never pick up binary floating-point drift and are
+	// accepted by toDecimal(). Dates (2026-04-01) never parse as decimals and
+	// stay strings. Literals Decimal cannot represent exactly (exponent
+	// notation, or more fractional digits than MaxDecimalScale) fall back to
+	// float64 so they stay visible to tooling instead of hiding as strings.
+	if strings.ContainsAny(v, ".eE") && !isQuoted(v) {
+		if d, ok := parseDecimalScalar(v); ok {
+			return d
+		}
 		if f, err := strconv.ParseFloat(v, 64); err == nil {
 			return f
 		}
 	}
 	return unquote(v)
+}
+
+func isQuoted(v string) bool {
+	if len(v) < 2 {
+		return false
+	}
+	q := v[0]
+	return (q == '"' || q == '\'') && v[len(v)-1] == q
+}
+
+// parseDecimalScalar parses an optionally signed fixed-point literal into an
+// exact engine.Decimal. It reports false when the literal is not a plain
+// fixed-point number that Decimal can hold.
+func parseDecimalScalar(v string) (engine.Decimal, bool) {
+	body := v
+	neg := false
+	if strings.HasPrefix(body, "-") {
+		neg = true
+		body = body[1:]
+	} else if strings.HasPrefix(body, "+") {
+		body = body[1:]
+	}
+	if !strings.Contains(body, ".") || strings.ContainsAny(body, "eE") {
+		return engine.Decimal{}, false
+	}
+	d, err := engine.ParseDecimal(body)
+	if err != nil {
+		return engine.Decimal{}, false
+	}
+	if neg {
+		d.Scaled = -d.Scaled
+	}
+	return d, true
 }

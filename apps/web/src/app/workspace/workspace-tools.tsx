@@ -9,6 +9,7 @@ import {
   type AiProvider,
   type BulkSchemeRow,
 } from "../../lib/byok-ai";
+import { triggerBlobDownload } from "../../lib/download";
 import { ensureWasmEngine, type WasmDecision } from "../../lib/wasm-engine";
 
 export type RuleOperator = ">=" | "<=" | ">" | "<" | "==";
@@ -46,16 +47,6 @@ const BULK_JSON_TEMPLATE = JSON.stringify(
   null,
   2,
 );
-
-function downloadTemplate(filename: string, mime: string, content: string) {
-  const blob = new Blob([content], { type: mime });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = filename;
-  link.click();
-  URL.revokeObjectURL(url);
-}
 
 export function buildSpecsFromRules(slug: string, rules: CriteriaRule[]) {
   if (rules.length === 0) return { questions_spec: {}, rulepack_spec: {} };
@@ -333,8 +324,8 @@ export function WorkspaceTools({
       {tab === "bulk" && (
         <div className="workspace-fields">
           <div className="actions">
-            <button type="button" className="secondary" onClick={() => downloadTemplate("kenri-schemes-template.csv", "text/csv;charset=utf-8", BULK_CSV_TEMPLATE)}>Download CSV template</button>
-            <button type="button" className="secondary" onClick={() => downloadTemplate("kenri-schemes-template.json", "application/json;charset=utf-8", BULK_JSON_TEMPLATE)}>Download JSON template</button>
+            <button type="button" className="secondary" onClick={() => triggerBlobDownload("kenri-schemes-template.csv", "text/csv;charset=utf-8", BULK_CSV_TEMPLATE)}>Download CSV template</button>
+            <button type="button" className="secondary" onClick={() => triggerBlobDownload("kenri-schemes-template.json", "application/json;charset=utf-8", BULK_JSON_TEMPLATE)}>Download JSON template</button>
           </div>
           <label>Upload CSV or JSON file
             <input type="file" accept=".csv,.json,text/csv,application/json" onChange={(e) => void handleFileUpload(e)} />

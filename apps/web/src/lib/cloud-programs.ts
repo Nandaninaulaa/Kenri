@@ -45,6 +45,7 @@ export interface LiveProgram {
   source: string;
   published_at: string;
   live_version?: number;
+  review_by?: string | null;
   questions_spec?: Record<string, { label: string; hint?: string; min?: number; max?: number }>;
   rulepack_spec?: Record<string, unknown>;
 }
