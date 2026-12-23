@@ -1,11 +1,12 @@
 // IndexedDB persistence for encrypted citizen-vault envelopes and verified regional bundles.
 // Bundle records are kept in a separate object store and never share the vault wipe path.
 const DB_NAME = "kenri-vault";
-const DB_VERSION = 2;
+const DB_VERSION = 1;
 const STORE = "envelopes";
 const BUNDLE_STORE = "regional-bundles";
 
 let dbPromise: Promise<IDBDatabase> | null = null;
+let bundleDBPromise: Promise<IDBDatabase> | null = null;
 
 function getDB(): Promise<IDBDatabase> {
   if (dbPromise) return dbPromise;
@@ -18,7 +19,7 @@ function getDB(): Promise<IDBDatabase> {
     const req = indexedDB.open(DB_NAME, DB_VERSION);
     req.onupgradeneeded = () => {
       if (!req.result.objectStoreNames.contains(STORE)) req.result.createObjectStore(STORE);
-      if (!req.result.objectStoreNames.contains(BUNDLE_STORE)) req.result.createObjectStore(BUNDLE_STORE);
+
     };
     req.onsuccess = () => {
       const db = req.result;
@@ -46,12 +47,28 @@ function getDB(): Promise<IDBDatabase> {
   return p;
 }
 
+function getBundleDB(): Promise<IDBDatabase> {
+  if (bundleDBPromise) return bundleDBPromise;
+  const p = new Promise<IDBDatabase>((resolve, reject) => {
+    const req = indexedDB.open("kenri-regional-bundles", 1);
+    req.onupgradeneeded = () => req.result.createObjectStore(BUNDLE_STORE);
+    req.onerror = () => reject(req.error);
+    req.onsuccess = () => {
+      req.result.onversionchange = () => { req.result.close(); bundleDBPromise = null; };
+      resolve(req.result);
+    };
+  });
+  bundleDBPromise = p;
+  p.catch(() => { if (bundleDBPromise === p) bundleDBPromise = null; });
+  return p;
+}
+
 function run<T>(
   storeName: string,
   mode: IDBTransactionMode,
   op: (store: IDBObjectStore) => IDBRequest<T>,
 ): Promise<T> {
-  const connection = getDB();
+  const connection = storeName === BUNDLE_STORE ? getBundleDB() : getDB();
   return connection.then((db) => new Promise<T>((resolve, reject) => {
     let tx: IDBTransaction;
     let req: IDBRequest<T>;
@@ -97,7 +114,23 @@ export interface CachedRegionalBundle {
 }
 
 export async function saveRegionalBundle(bundle: CachedRegionalBundle): Promise<void> {
-  await run(BUNDLE_STORE, "readwrite", (store) => store.put(bundle, bundle.region.toLowerCase()));
+  const db = await getBundleDB();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(BUNDLE_STORE, "readwrite");
+    const store = tx.objectStore(BUNDLE_STORE);
+    const key = bundle.region.toLowerCase();
+    const req = store.get(key);
+    let rollback = false;
+    req.onsuccess = () => {
+      if (req.result && Date.parse(req.result.createdAt) > Date.parse(bundle.createdAt)) {
+        rollback = true;
+        tx.abort();
+      } else store.put(bundle, key);
+    };
+    tx.oncomplete = () => resolve();
+    tx.onabort = () => reject(rollback ? new Error("An older regional bundle cannot replace a newer one.") : tx.error ?? new Error("Bundle save aborted."));
+    tx.onerror = () => reject(tx.error);
+  });
 }
 export async function loadRegionalBundle(region: string): Promise<CachedRegionalBundle | null> {
   return ((await run<unknown>(BUNDLE_STORE, "readonly", (store) => store.get(region.toLowerCase()))) as CachedRegionalBundle) ?? null;
@@ -111,13 +144,13 @@ export async function deleteRegionalBundle(region: string): Promise<void> {
 export async function clearRegionalBundles(): Promise<void> {
   await run(BUNDLE_STORE, "readwrite", (store) => store.clear());
 }
-export async function loadRegionalRulepack(slug: string, region?: string): Promise<{ spec: Record<string, unknown>; reviewDue: string; region: string } | null> {
+export async function loadRegionalRulepack(slug: string, region?: string, rulepackId?: string): Promise<{ spec: Record<string, unknown>; reviewDue: string; region: string } | null> {
   const bundles = await listRegionalBundles();
   const { verifyRegionalBundle } = await import('./bundle-verify');
-  for (const cached of bundles.sort((a, b) => b.verifiedAt - a.verifiedAt)) {
+  for (const cached of bundles.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))) {
     try {
       const verified = await verifyRegionalBundle(cached.original);
-      const rulepack = verified.rulepacks.find((entry) => entry.slug === slug);
+      const rulepack = verified.rulepacks.find((entry) => rulepackId ? entry.spec.id === rulepackId : entry.slug === slug);
       if (rulepack && (!region || verified.region.toLowerCase() === region.toLowerCase())) return { spec: rulepack.spec, reviewDue: rulepack.reviewDue, region: verified.region };
     } catch {
       // Never execute a bundle whose signature or content no longer verifies.
@@ -128,6 +161,9 @@ export async function loadRegionalRulepack(slug: string, region?: string): Promi
 
 // Releases the shared connection (used by tests, and safe to call on sign-out).
 export async function closeVaultDB(): Promise<void> {
+  const bundle = bundleDBPromise;
+  bundleDBPromise = null;
+  if (bundle) { try { (await bundle).close(); } catch { /* open failed */ } }
   const p = dbPromise;
   dbPromise = null;
   if (!p) return;

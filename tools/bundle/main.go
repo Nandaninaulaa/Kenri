@@ -579,6 +579,9 @@ func exportRegionalBundle(region, rulepackDir, wasmPath, outputPath string, stdo
 	if err != nil { return fmt.Errorf("read WASM: %w", err) }
 	files, err := rpfile.FindRulepacks(rulepackDir)
 	if err != nil { return err }
+	if len(files) == 0 {
+		return fmt.Errorf("no rulepacks found for regional bundle")
+	}
 	sort.Strings(files)
 	payload := regionalBundlePayload{Region: region, CreatedAt: time.Now().UTC().Format(time.RFC3339)}
 	wasmDigest := sha256.Sum256(wasm)

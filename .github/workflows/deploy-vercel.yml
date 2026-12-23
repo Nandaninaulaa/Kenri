@@ -57,6 +57,8 @@ jobs:
           node scripts/smoke-workspace.mjs --check-config
           node scripts/configure-workspace-host.mjs --verify-auth
       - name: Build static Next.js export
+        env:
+          NEXT_PUBLIC_KENRI_BUNDLE_PUBLIC_KEY: ${{ vars.KENRI_BUNDLE_PUBLIC_KEY }}
         run: |
           npm install --global pnpm@11.10.0
           pnpm --dir apps/web install --frozen-lockfile --ignore-scripts

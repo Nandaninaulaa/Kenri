@@ -155,7 +155,11 @@ async function loadRegionalBundleForEngine(): Promise<{ wasm: ArrayBuffer } | nu
   for (const cached of bundles.sort((a, b) => b.verifiedAt - a.verifiedAt)) {
     try {
       const verified = await verifyRegionalBundle(cached.original);
-      return { wasm: verified.wasm };
+      const trusted = process.env.NEXT_PUBLIC_KENRI_WASM_SHA256;
+      if (!trusted) continue;
+      const digest = await crypto.subtle.digest("SHA-256", verified.wasm);
+      const hex = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, "0")).join("");
+      if (hex === trusted) return { wasm: verified.wasm };
     } catch {
       // Skip altered or untrusted cached data and try the next signed bundle.
     }

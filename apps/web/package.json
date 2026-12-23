@@ -7,7 +7,7 @@
     "predev": "node ../../scripts/build-web-assets.mjs",
     "dev": "next dev",
     "prebuild": "node ../../scripts/build-web-assets.mjs",
-    "build": "next build",
+    "build": "node ../../scripts/build-next-with-wasm.mjs",
     "typecheck": "next typegen && tsc --noEmit",
     "test": "cd ../.. && node --test apps/web/tests/*.test.mjs"
   },

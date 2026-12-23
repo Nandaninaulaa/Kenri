@@ -230,6 +230,7 @@ export async function fetchLivePrograms(signal?: AbortSignal): Promise<LiveProgr
 
 function findCachedProgram(idOrSlug: string): LiveProgram | null {
   if (typeof window === "undefined") return null;
+  let newest: LiveProgram | null = null;
   try {
     for (let index = 0; index < window.localStorage.length; index += 1) {
       const key = window.localStorage.key(index);
@@ -240,12 +241,17 @@ function findCachedProgram(idOrSlug: string): LiveProgram | null {
       if (!isCachedCatalogSearch(cached) || Date.now() - cached.accessedAt > CATALOG_CACHE_TTL_MS) continue;
       const match = cached.result.programs.find((item: unknown) =>
         isRecord(item) && (item.id === idOrSlug || item.slug === idOrSlug));
-      if (match) return match as unknown as LiveProgram;
+      if (match) {
+        const candidate = match as unknown as LiveProgram;
+        if (!newest || (candidate.live_version != null && newest.live_version != null
+          ? candidate.live_version > newest.live_version
+          : candidate.published_at > newest.published_at)) newest = candidate;
+      }
     }
   } catch {
     // Storage may be disabled; continue with the network path.
   }
-  return null;
+  return newest;
 }
 
 export async function fetchLiveProgramById(idOrSlug: string, signal?: AbortSignal): Promise<LiveProgram | null> {

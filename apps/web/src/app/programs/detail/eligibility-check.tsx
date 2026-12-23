@@ -78,15 +78,11 @@ export function EligibilityCheck({ vaultId, program, programTitle, region, check
         : typeof inlineMeta?.review_by === "string"
           ? inlineMeta.review_by
           : "2099-12-31";
-      const regional = await loadRegionalRulepack(program, region).catch(() => null);
-      const current: PublishedCheck | undefined = regional
-        ? { rulepack: regional.spec as PublishedCheck["rulepack"], review_due: regional.reviewDue }
-        : inlineRulepack
-          ? {
-            rulepack: inlineRulepack as PublishedCheck["rulepack"],
-            review_due: inlineReviewDue,
-          }
-          : (manifest?.[program] as PublishedCheck | undefined);
+      const regional = await loadRegionalRulepack(program, region, check.id).catch(() => null);
+      const current: PublishedCheck | undefined = inlineRulepack
+        ? { rulepack: inlineRulepack as PublishedCheck["rulepack"], review_due: inlineReviewDue }
+        : (manifest?.[program] as PublishedCheck | undefined) ??
+          (regional ? { rulepack: regional.spec as PublishedCheck["rulepack"], review_due: regional.reviewDue } : undefined);
       if (controller.signal.aborted) return;
       if (!engineReady || current?.rulepack?.id !== check.id || !/^\d{4}-\d{2}-\d{2}$/.test(current.review_due) ||
           !Array.isArray(current.rulepack.inputs) || current.rulepack.inputs.some(({ id }) => !Object.hasOwn(check.questions, id))) {
