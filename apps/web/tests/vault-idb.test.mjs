@@ -14,12 +14,12 @@ import {
 
 // Minimal in-memory IndexedDB: enough for open, put/get/delete/clear/getAllKeys, blocked and versionchange.
 function installFakeIndexedDB() {
-  const stores = new Map();
+  const databases = new Map();
   const state = { opens: 0, closes: 0, blockNextOpen: false, throwOnNextTransaction: false, dbs: [] };
   const later = (fn) => setTimeout(fn, 0);
 
   globalThis.indexedDB = {
-    open() {
+    open(name) {
       const req = {};
       state.opens += 1;
       later(() => {
@@ -28,6 +28,9 @@ function installFakeIndexedDB() {
           req.onblocked?.();
           return;
         }
+        const isNew = !databases.has(name);
+        if (isNew) databases.set(name, new Map());
+        const stores = databases.get(name);
         const db = {
           objectStoreNames: { contains: (name) => stores.has(name) },
           createObjectStore: (name) => stores.set(name, new Map()),
@@ -42,14 +45,17 @@ function installFakeIndexedDB() {
             const store = stores.get(name);
             const tx = {};
             let pending = 0;
+            let aborted = false;
+            tx.abort = () => { aborted = true; later(() => tx.onabort?.()); };
             const run = (fn) => {
               const r = {};
               pending += 1;
               later(() => {
+                if (aborted) return;
                 r.result = fn();
                 r.onsuccess?.();
                 pending -= 1;
-                if (pending === 0) later(() => tx.oncomplete?.());
+                if (pending === 0 && !aborted) later(() => tx.oncomplete?.());
               });
               return r;
             };
@@ -66,7 +72,7 @@ function installFakeIndexedDB() {
         };
         state.dbs.push(db);
         req.result = db;
-        if (stores.size === 0) req.onupgradeneeded?.();
+        if (isNew) req.onupgradeneeded?.();
         req.onsuccess?.();
       });
       return req;
@@ -143,8 +149,8 @@ test('a synchronous transaction failure drops the cached connection so the next 
 });
 
 
-test('regional bundles use a separate store and survive the citizen-vault wipe', async () => {
-  await fresh();
+test('regional bundles use a separate database and survive the citizen-vault wipe', async () => {
+  const state = await fresh();
   await saveVaultEnvelope('profile', { ciphertext: 'secret' });
   await saveRegionalBundle({
     region: 'United Kingdom',
@@ -154,6 +160,7 @@ test('regional bundles use a separate store and survive the citizen-vault wipe',
     rulepacks: [],
     original: { signed: true },
   });
+  assert.equal(state.opens, 2);
   await clearVault();
   assert.deepEqual(await listVaultKeys(), []);
   const bundles = await listRegionalBundles();
@@ -161,4 +168,13 @@ test('regional bundles use a separate store and survive the citizen-vault wipe',
   assert.equal(bundles[0].region, 'United Kingdom');
   await deleteRegionalBundle('United Kingdom');
   assert.deepEqual(await listRegionalBundles(), []);
+});
+
+
+test('older regional bundle cannot overwrite newer cached rules', async () => {
+  await fresh();
+  const bundle = { region: 'UK', createdAt: '2026-12-20T00:00:00Z', verifiedAt: 1, wasm: new ArrayBuffer(4), rulepacks: [], original: {} };
+  await saveRegionalBundle(bundle);
+  await assert.rejects(() => saveRegionalBundle({ ...bundle, createdAt: '2026-12-19T00:00:00Z' }), /older regional bundle/);
+  assert.equal((await listRegionalBundles())[0].createdAt, bundle.createdAt);
 });
