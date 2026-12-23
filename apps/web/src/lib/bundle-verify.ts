@@ -147,11 +147,14 @@ export async function verifyRegionalBundle(input: unknown): Promise<VerifiedRegi
     throw new Error("The regional bundle contains unlisted rulepack data.");
   }
 
+  const wasmBuffer = new Uint8Array(wasm.byteLength);
+  wasmBuffer.set(wasm);
+
   return {
     region: payload.region,
     createdAt: payload.created_at,
     verifiedAt: Date.now(),
-    wasm: wasm.buffer.slice(wasm.byteOffset, wasm.byteOffset + wasm.byteLength),
+    wasm: wasmBuffer.buffer,
     rulepacks: verifiedRulepacks,
     original: bundle,
   };
