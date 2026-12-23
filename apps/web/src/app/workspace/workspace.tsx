@@ -1,39 +1,36 @@
 "use client";
 
 import { createClient, type Session, type SupabaseClient } from "@supabase/supabase-js";
-import { useEffect, useState, type FormEvent } from "react";
-import { programDetailHref, workspaceKey } from "../../lib/cloud-programs";
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { programDetailHref, workspaceKey, type LiveProgram } from "../../lib/cloud-programs";
 import type { BulkSchemeRow } from "../../lib/byok-ai";
 import { changeMemberView, fetchMemberPage, memberPageSize, type MemberView } from "../../lib/workspace-members";
+import {
+  buildSaveRpcCall,
+  canWithdraw,
+  getAvailableActions,
+  getProposalTargetLiveId,
+  isAdmin,
+  isRevisionProposal,
+  isRevisionStale,
+  isRevisionTargetWithdrawn,
+  type Action,
+  type DraftSpecs,
+  type Member,
+  type Proposal,
+  type Role,
+  type Status,
+} from "../../lib/workspace-revisions";
 import { Icon } from "../ui-icon";
 import { WorkspaceAccount } from "./workspace-account";
 import { WorkspaceTools } from "./workspace-tools";
 
-type Role = "user" | "contributor" | "moderator" | "reviewer" | "admin" | "master_admin";
-type Status = "draft" | "submitted" | "changes_requested" | "approved" | "published" | "withdrawn";
-type Action = "submit" | "approve" | "request_changes" | "publish" | "withdraw";
-interface Member { id: string; display_name: string; role: Role }
-interface Proposal {
-  id: string;
-  author_id: string | null;
-  title: string;
-  region: string;
-  category: string;
-  authority: string;
-  description: string;
-  source: string;
-  evidence: string;
-  status: Status;
-  version: number;
-  questions_spec?: Record<string, unknown> | null;
-  rulepack_spec?: Record<string, unknown> | null;
-}
 interface Event { id: number; action: string; note: string; happened_at: string }
 interface RoleEvent extends Event {
   actor: { display_name: string } | null;
   subject: { display_name: string } | null;
 }
-interface Candidate { source: string; title: string; category: string; refreshed_at: string }
+interface Candidate { source: string; title: string; category: string; region: string; authority: string; jurisdiction: string; refreshed_at: string }
 interface CoverageCount { name: string; total: number }
 interface ApproachingReviewScheme {
   id: string;
@@ -71,10 +68,8 @@ const actionLabels: Record<Action, string> = {
 const roleOptions = Object.keys(roles) as Role[];
 const queueStatuses = Object.keys(statuses) as Status[];
 const queuePageSize = 20;
-const isAdmin = (role: Role | undefined) => role === "admin" || role === "master_admin";
-const canWithdraw = (role: Role | undefined) => role === "moderator" || isAdmin(role);
 const isEditorialReviewer = (role: Role | undefined) => role === "moderator" || role === "reviewer" || isAdmin(role);
-type TextField = Exclude<keyof Proposal, "id" | "author_id" | "status" | "version" | "questions_spec" | "rulepack_spec">;
+type TextField = "title" | "region" | "category" | "authority" | "description" | "source" | "evidence";
 interface DraftEdits { version: number | null; fields: Partial<Record<TextField, string>> }
 let workspaceClient: SupabaseClient | undefined;
 const pendingProgramStorage = "kenri-pending-program";
@@ -157,9 +152,13 @@ function Dashboard({ client, pendingProgram, onClearProgram }: {
   const [memberMatches, setMemberMatches] = useState(0);
   const [proposals, setProposals] = useState<Proposal[]>([]);
   const [outsideQueue, setOutsideQueue] = useState<Proposal | null>(null);
+  const [livePrograms, setLivePrograms] = useState<LiveProgram[]>([]);
+  const [outsideLive, setOutsideLive] = useState<LiveProgram | null>(null);
+  const [liveQuery, setLiveQuery] = useState("");
+  const [revisingLive, setRevisingLive] = useState<LiveProgram | null>(null);
   const [events, setEvents] = useState<Event[]>([]);
   const [roleEvents, setRoleEvents] = useState<RoleEvent[]>([]);
-  const [draftSpecs, setDraftSpecs] = useState<{ slug?: string; questions_spec?: Record<string, unknown>; rulepack_spec?: Record<string, unknown> }>({});
+  const [draftSpecs, setDraftSpecs] = useState<DraftSpecs>({});
   const [counts, setCounts] = useState<Partial<Record<Status, number>>>({});
   const [filter, setFilter] = useState<Status | "">("");
   const [page, setPage] = useState(0);
@@ -173,9 +172,10 @@ function Dashboard({ client, pendingProgram, onClearProgram }: {
   const [message, setMessage] = useState("");
   const [refresh, setRefresh] = useState(0);
   const [busy, setBusy] = useState(false);
-  const [workspaceTab, setWorkspaceTab] = useState<"submissions" | "builder" | "imports" | "team" | "account">(
+  const [workspaceTab, setWorkspaceTab] = useState<"submissions" | "live" | "builder" | "imports" | "team" | "account">(
     pendingProgram ? "account" : "submissions",
   );
+  const editorHeading = useRef<HTMLHeadingElement>(null);
 
   useEffect(() => {
     if (pendingProgram) setWorkspaceTab("account");
@@ -192,24 +192,45 @@ function Dashboard({ client, pendingProgram, onClearProgram }: {
       if (current.role === "user") return;
       const query = client.from("workspace_proposals").select("*")
         .order("updated_at", { ascending: false }).order("id").range(page * queuePageSize, (page + 1) * queuePageSize - 1);
-      const [list, totals] = await Promise.all([
+      const [list, totals, liveList] = await Promise.all([
         filter ? query.eq("status", filter) : query,
         client.rpc("workspace_queue_counts"),
+        client.from("workspace_live_programs")
+          .select("id,slug,title,region,category,authority,description,source,published_at,live_version,questions_spec,rulepack_spec")
+          .order("published_at", { ascending: false }).limit(100),
       ]);
       if (!active) return;
       if (list.error) { setError(list.error.message); return; }
-      setProposals(list.data as Proposal[]);
-      if (selected && !list.data.some(({ id }) => id === selected)) {
+      const loadedProposals = list.data as Proposal[];
+      setProposals(loadedProposals);
+      let activeProposal = loadedProposals.find(({ id }) => id === selected) ?? null;
+      if (selected && !activeProposal) {
         const record = await client.from("workspace_proposals").select("*").eq("id", selected).maybeSingle();
         if (!active) return;
         if (record.error) setError(record.error.message);
-        setOutsideQueue(record.data as Proposal | null);
+        activeProposal = record.data as Proposal | null;
+        setOutsideQueue(activeProposal);
       } else {
         setOutsideQueue(null);
       }
+      const loadedLive = liveList.error ? [] : (liveList.data as LiveProgram[]);
+      if (liveList.error) setError(liveList.error.message);
+      else setLivePrograms(loadedLive);
+
+      const targetLiveId = activeProposal ? getProposalTargetLiveId(activeProposal) : null;
+      if (targetLiveId && !loadedLive.some(({ id }) => id === targetLiveId)) {
+        const liveRecord = await client.from("workspace_live_programs")
+          .select("id,slug,title,region,category,authority,description,source,published_at,live_version,questions_spec,rulepack_spec")
+          .eq("id", targetLiveId).maybeSingle();
+        if (!active) return;
+        if (liveRecord.error) setError(liveRecord.error.message);
+        setOutsideLive(liveRecord.data as LiveProgram | null);
+      } else {
+        setOutsideLive(null);
+      }
       if (totals.error) setError(totals.error.message);
       else setCounts(Object.fromEntries((totals.data as Array<{ status: Status; total: number }>).map(({ status, total }) => [status, total])));
-      const staged = await client.from("workspace_imports").select("source,title,category,refreshed_at")
+      const staged = await client.from("workspace_imports").select("source,title,category,region,authority,jurisdiction,refreshed_at")
         .order("refreshed_at", { ascending: false }).order("title").limit(100);
       if (!active) return;
       if (staged.error) setError(staged.error.message);
@@ -278,22 +299,27 @@ function Dashboard({ client, pendingProgram, onClearProgram }: {
   }, [client, selected, refresh]);
 
   const item = proposals.find((proposal) => proposal.id === selected) ?? (outsideQueue?.id === selected ? outsideQueue : null);
+  const activeRevisingLive = revisingLive
+    ? (livePrograms.find((live) => live.id === revisingLive.id) ?? revisingLive)
+    : null;
+  const targetLiveId = item ? getProposalTargetLiveId(item) : null;
+  const linkedLive = targetLiveId
+    ? (livePrograms.find((live) => live.id === targetLiveId) ?? (outsideLive?.id === targetLiveId ? outsideLive : null))
+    : null;
   const view = member ? roles[member.role] : undefined;
   const showEditorial = member && member.role !== "user";
   const total = filter ? counts[filter] ?? 0 : Object.values(counts).reduce((sum, count) => sum + count, 0);
   const visibleStatuses = member?.role === "contributor" ? queueStatuses : queueStatuses.filter((status) => status !== "draft" || counts.draft);
-  const actions: Action[] = [];
-  const own = item && item.author_id === member?.id;
-  const editable = own && (item.status === "draft" || item.status === "changes_requested");
+  const own = Boolean(item && item.author_id === member?.id);
+  const targetWithdrawn = Boolean(item && isRevisionTargetWithdrawn(item));
+  const staleRevision = Boolean(item && isRevisionStale(item, linkedLive));
+  const editable = Boolean(item && own && !targetWithdrawn && (item.status === "draft" || item.status === "changes_requested"));
   const needsReconciliation = Boolean(edits && !creating && (!editable || item?.version !== edits.version));
-  const canOverrideReview = member?.role === "master_admin";
-  if (item && member) {
-    if (editable) actions.push("submit");
-    if (item.status === "submitted" && (!own || canOverrideReview) && member.role !== "contributor") actions.push("approve", "request_changes");
-    if (item.status === "approved" && (!own || canOverrideReview) && member.role !== "contributor") actions.push("request_changes");
-    if (item.status === "approved" && isAdmin(member.role)) actions.push("publish");
-    if (item.status === "published" && canWithdraw(member.role)) actions.push("withdraw");
-  }
+  const actions = getAvailableActions(item, member, linkedLive);
+  const liveFilter = liveQuery.trim().toLowerCase();
+  const filteredLive = liveFilter
+    ? livePrograms.filter((live) => `${live.title} ${live.region} ${live.category} ${live.authority}`.toLowerCase().includes(liveFilter))
+    : livePrograms;
 
   function changeQueue(nextFilter: Status | "", nextPage = 0) {
     if (!leaveEditor()) return;
@@ -308,7 +334,25 @@ function Dashboard({ client, pendingProgram, onClearProgram }: {
     if (busy || (edits && !window.confirm("Discard the unsaved changes to this listing?"))) return false;
     setEdits(undefined);
     setDraftSpecs({});
+    setRevisingLive(null);
     return true;
+  }
+
+  function startRevision(live: LiveProgram) {
+    if (!leaveEditor()) return;
+    setSelected(undefined);
+    setEvents([]);
+    setCreating(true);
+    setRevisingLive(live);
+    setWorkspaceTab("submissions");
+    setDraftSpecs({
+      ...(live.slug ? { slug: live.slug } : {}),
+      ...(live.questions_spec && Object.keys(live.questions_spec).length > 0 ? { questions_spec: live.questions_spec } : {}),
+      ...(live.rulepack_spec && Object.keys(live.rulepack_spec).length > 0 ? { rulepack_spec: live.rulepack_spec } : {}),
+    });
+    setMessage("");
+    setError("");
+    requestAnimationFrame(() => editorHeading.current?.focus());
   }
 
   async function run(operation: () => PromiseLike<{ error: { message: string } | null }>, success: string) {
@@ -333,22 +377,10 @@ function Dashboard({ client, pendingProgram, onClearProgram }: {
     const data = new FormData(event.currentTarget);
     const values = Object.fromEntries(fields.map(({ key }) => [`${key}_input`, String(data.get(key) ?? "")]));
     const previous = creating ? undefined : item;
+    const rpcCall = buildSaveRpcCall({ values, previous, draftSpecs, revisingLive: activeRevisingLive });
+    const isNewRevision = Boolean(creating && activeRevisingLive);
     void run(async () => {
-      const response = await client.rpc(
-        draftSpecs.questions_spec || draftSpecs.rulepack_spec || draftSpecs.slug ? "workspace_save_spec" : "workspace_save",
-        {
-          ...values,
-          proposal: previous?.id ?? null,
-          expected_version: previous?.version ?? null,
-          ...(draftSpecs.questions_spec || draftSpecs.rulepack_spec || draftSpecs.slug
-            ? {
-              slug_input: draftSpecs.slug ?? null,
-              questions_input: draftSpecs.questions_spec ?? {},
-              rulepack_input: draftSpecs.rulepack_spec ?? {},
-            }
-            : {}),
-        },
-      );
+      const response = await client.rpc(rpcCall.fn, rpcCall.args);
       if (!response.error) {
         setFilter("");
         setPage(0);
@@ -358,10 +390,11 @@ function Dashboard({ client, pendingProgram, onClearProgram }: {
         setSelected(saved.id);
         setEdits(undefined);
         setDraftSpecs({});
+        setRevisingLive(null);
         setCreating(false);
       }
       return response;
-    }, "Draft saved.");
+    }, isNewRevision ? "Revision draft saved. The live listing remains public until published." : "Draft saved.");
   }
 
   return (
@@ -381,8 +414,9 @@ function Dashboard({ client, pendingProgram, onClearProgram }: {
       {error && <p className="checker-message" role="alert">{error}</p>}
       {message && <p className="checker-message" role="status">{message}</p>}
       {showEditorial && (() => {
-        const tabs: Array<{ id: "submissions" | "builder" | "imports" | "team" | "account"; label: string }> = [
-          { id: "submissions", label: `${member.role === "contributor" ? "My submissions" : "Editorial queue"} (${Object.values(counts).reduce((sum, count) => sum + count, 0)})` },
+        const tabs: Array<{ id: "submissions" | "live" | "builder" | "imports" | "team" | "account"; label: string }> = [
+          { id: "submissions", label: `${member.role === "contributor" ? "My submissions" : "Editorial queue"} (${total})` },
+          { id: "live", label: `Live listings (${livePrograms.length})` },
           { id: "builder", label: "Scheme builder" },
           { id: "imports", label: `Source imports (${inbox.length})` },
           ...(isAdmin(member.role) ? [{ id: "team" as const, label: `Team & audit (${memberCount})` }] : []),
@@ -448,10 +482,13 @@ function Dashboard({ client, pendingProgram, onClearProgram }: {
                 draft.title || draft.region || draft.category || draft.authority || draft.source || draft.description || draft.evidence,
               );
               if (hasFields) {
-                setCreating(true);
-                setSelected(undefined);
+                if (!creating && !editable) {
+                  setCreating(true);
+                  setRevisingLive(null);
+                  setSelected(undefined);
+                }
                 setEdits({
-                  version: null,
+                  version: editable && item ? item.version : null,
                   fields: {
                     ...(draft.title ? { title: draft.title } : {}),
                     ...(draft.region ? { region: draft.region } : {}),
@@ -464,6 +501,7 @@ function Dashboard({ client, pendingProgram, onClearProgram }: {
                 });
               } else if (!creating && !editable) {
                 setCreating(true);
+                setRevisingLive(null);
                 setSelected(undefined);
               }
               setDraftSpecs((current) => ({
@@ -587,7 +625,7 @@ function Dashboard({ client, pendingProgram, onClearProgram }: {
               {visibleStatuses.map((status) => <option key={status} value={status}>{statuses[status]} ({counts[status] ?? 0})</option>)}
             </select></label>
             <button className="primary" type="button" disabled={busy} onClick={() => {
-              if (leaveEditor()) { setSelected(undefined); setCreating(true); }
+              if (leaveEditor()) { setSelected(undefined); setRevisingLive(null); setCreating(true); }
             }}>New listing <Icon name="arrow" /></button>
             {proposals.length ? <ul>
               {proposals.map((proposal) => (
@@ -598,7 +636,7 @@ function Dashboard({ client, pendingProgram, onClearProgram }: {
                     setCreating(false);
                     setSelected(proposal.id);
                   }}>
-                  <span>{proposal.title}</span><small>{statuses[proposal.status]}</small>
+                  <span>{proposal.title}</span><small>{isRevisionProposal(proposal) ? "Revision" : "New listing"} · {statuses[proposal.status]}</small>
                 </button></li>
               ))}
             </ul> : <p>There are no submissions in this queue yet.</p>}
@@ -610,9 +648,36 @@ function Dashboard({ client, pendingProgram, onClearProgram }: {
 
           <section className="panel workspace-entry">
             {creating || editable || edits ? (
-              <form key={creating ? "new" : selected} onSubmit={save}>
-                <h2>{creating ? "New listing" : "Edit listing"}</h2>
+              <form key={creating ? (revisingLive ? `rev-${revisingLive.id}` : "new") : selected} onSubmit={save}>
+                <div className="actions">
+                  <span className="tag">{(creating ? Boolean(activeRevisingLive) : Boolean(item && isRevisionProposal(item))) ? "Revision of live listing" : "New listing"}</span>
+                  {!creating && item && <span className="tag">{statuses[item.status]}</span>}
+                </div>
+                <h2 ref={editorHeading} tabIndex={-1}>{creating ? (activeRevisingLive ? "Draft revision" : "New listing") : (item && isRevisionProposal(item) ? "Edit revision" : "Edit listing")}</h2>
                 <p>Use official public sources. Leave out personal records and eligibility answers.</p>
+                {creating && activeRevisingLive && (
+                  <div className="checker-message" role="status">
+                    <p><strong>Live listing stays published during review:</strong>{" "}
+                      <a href={programDetailHref(activeRevisingLive.id)} rel="noreferrer">{activeRevisingLive.title}</a>{" "}
+                      (live v{activeRevisingLive.live_version ?? 1}). Its existing link and saved bookmarks will be preserved when this revision is published.</p>
+                  </div>
+                )}
+                {!creating && item && isRevisionProposal(item) && (
+                  <div className="checker-message" role={staleRevision || targetWithdrawn ? "alert" : "status"}>
+                    {targetWithdrawn ? (
+                      <p>The target live listing was withdrawn. This revision can no longer be edited or published.</p>
+                    ) : linkedLive ? (
+                      <>
+                        <p><strong>Target live listing:</strong>{" "}
+                          <a href={programDetailHref(linkedLive.id)} rel="noreferrer">{linkedLive.title}</a>{" "}
+                          (live v{linkedLive.live_version ?? 1}). The published version stays live while this revision is drafted and reviewed.</p>
+                        {staleRevision && <p>Stale revision: drafted from live v{item.base_live_version}, but the live listing is now v{linkedLive.live_version}. Start a fresh revision from the current live listing to avoid overwriting newer changes.</p>}
+                      </>
+                    ) : (
+                      <p>Drafted against live listing v{item.base_live_version}.</p>
+                    )}
+                  </div>
+                )}
                 {needsReconciliation && <div className="checker-message" role="status">
                   <p>{editable ? "This listing changed in another session. Unedited fields show the latest values. Your edits are still here." : "This listing can no longer be edited. You can copy your unsaved changes."}</p>
                   <div className="actions">
@@ -622,9 +687,12 @@ function Dashboard({ client, pendingProgram, onClearProgram }: {
                   </div>
                 </div>}
                 {fields.map(({ key, label, min, max }) => {
+                  const initial = creating
+                    ? (key === "evidence" ? "" : activeRevisingLive?.[key])
+                    : item?.[key];
                   const field = {
                     name: key, required: true, minLength: min, maxLength: max, disabled: busy,
-                    value: edits?.fields[key] ?? item?.[key] ?? "",
+                    value: edits?.fields[key] ?? initial ?? "",
                     onChange: (event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
                       const value = event.currentTarget.value;
                       setEdits((current) => ({
@@ -636,12 +704,22 @@ function Dashboard({ client, pendingProgram, onClearProgram }: {
                   return <label key={key}>{label}{key === "description" || key === "evidence"
                     ? <textarea {...field} rows={3} /> : <input {...field} type={key === "source" ? "url" : "text"} />}</label>;
                 })}
-                <button className="primary" disabled={busy || needsReconciliation || (!creating && !editable)} type="submit">Save draft</button>
+                <div className="actions">
+                  <button className="primary" disabled={busy || needsReconciliation || (!creating && !editable)} type="submit">
+                    {(creating ? Boolean(activeRevisingLive) : Boolean(item && isRevisionProposal(item))) ? "Save revision draft" : "Save draft"}
+                  </button>
+                  {creating && activeRevisingLive && (
+                    <button className="secondary" type="button" disabled={busy} onClick={() => {
+                      if (leaveEditor()) setCreating(false);
+                    }}>Cancel revision</button>
+                  )}
+                </div>
               </form>
             ) : item ? (
               <>
                 <div className="actions" aria-label="Workflow progress">
                   <span className="tag check-tag">{statuses[item.status]}</span>
+                  <span className="tag">{isRevisionProposal(item) ? `Revision (base v${item.base_live_version})` : "New listing"}</span>
                   {(["draft", "submitted", "approved", "published"] as Status[]).map((step, i) => (
                     <span key={step} className={item.status === step ? "tag check-tag" : "tag"}>
                       {i + 1}. {statuses[step]}
@@ -649,9 +727,41 @@ function Dashboard({ client, pendingProgram, onClearProgram }: {
                   ))}
                 </div>
                 <h2>{item.title}</h2>
+                {isRevisionProposal(item) && (
+                  <div className="checker-message" role={staleRevision || targetWithdrawn ? "alert" : "status"}>
+                    {targetWithdrawn ? (
+                      <p>The target live listing was withdrawn. This revision can no longer be published.</p>
+                    ) : linkedLive ? (
+                      <>
+                        <p>
+                          <strong>{item.status === "published" ? "Live listing:" : "Currently live while revision is in review:"}</strong>{" "}
+                          <a href={programDetailHref(linkedLive.id)} rel="noreferrer">{linkedLive.title}</a>{" "}
+                          (live v{linkedLive.live_version ?? 1}).
+                        </p>
+                        {item.status !== "published" && staleRevision && (
+                          <p>Stale revision: this draft was based on live v{item.base_live_version}, but the live listing is now v{linkedLive.live_version}. Request changes or start a new revision from the current live listing.</p>
+                        )}
+                      </>
+                    ) : (
+                      <p>Revision of live listing v{item.base_live_version}.</p>
+                    )}
+                  </div>
+                )}
+                {!isRevisionProposal(item) && item.status === "published" && linkedLive && (
+                  <p className="checker-message">
+                    <strong>Currently live:</strong>{" "}
+                    <a href={programDetailHref(linkedLive.id)} rel="noreferrer">{linkedLive.title}</a>{" "}
+                    (live v{linkedLive.live_version ?? 1}).
+                  </p>
+                )}
                 <p>{item.region} · {item.category} · {item.authority}</p>
                 <p>{item.description}</p>
-                <a href={/^https:\/\//.test(item.source) ? item.source : undefined} rel="noreferrer">Read official source <Icon name="external" /></a>
+                <div className="actions">
+                  <a href={/^https:\/\//.test(item.source) ? item.source : undefined} rel="noreferrer">Read official source <Icon name="external" /></a>
+                  {item.status === "published" && linkedLive && (
+                    <button type="button" className="secondary" disabled={busy} onClick={() => startRevision(linkedLive)}>Draft revision</button>
+                  )}
+                </div>
                 <h3>Review evidence</h3>
                 <p className="workspace-evidence">{item.evidence}</p>
                 {(item.questions_spec && Object.keys(item.questions_spec).length > 0) && (
@@ -681,9 +791,18 @@ function Dashboard({ client, pendingProgram, onClearProgram }: {
                 const action = submitter?.value as Action | undefined;
                 if (busy || edits || !action || !actions.includes(action)) return;
                 const form = new FormData(event.currentTarget);
+                const actionSuccess: Record<Action, string> = {
+                  submit: isRevisionProposal(item) ? "Revision submitted for review. The live listing remains public." : "Listing submitted for review.",
+                  approve: isRevisionProposal(item) ? "Revision approved. An admin can now publish the update in place." : "Listing approved for publication.",
+                  request_changes: "Changes requested and returned to the author.",
+                  publish: isRevisionProposal(item)
+                    ? "Revision published. The live listing was updated in place with its existing link preserved."
+                    : "Listing published to the directory.",
+                  withdraw: "Listing withdrawn from the public directory.",
+                };
                 void run(() => client.rpc("workspace_transition", {
                   proposal: item.id, expected_version: item.version, action_input: action, note_input: form.get("note") || "",
-                }), "Listing updated.");
+                }), actionSuccess[action]);
               }}>
                 {!editable && <label>Decision notes<textarea name="note" maxLength={1000} rows={3} /></label>}
                 {editable && <p>Only saved changes are submitted for review.</p>}
@@ -705,13 +824,33 @@ function Dashboard({ client, pendingProgram, onClearProgram }: {
           </div>
         </div>
       )}
+      {showEditorial && workspaceTab === "live" && (
+        <section id="workspace-panel-live" role="tabpanel" aria-labelledby="workspace-tab-live" className="panel workspace-members">
+          <h2>Live listings</h2>
+          <p>Start a revision draft for a published listing. The live version remains visible and keeps its existing ID and links until an approved revision is published.</p>
+          <label>Filter live listings
+            <input type="search" value={liveQuery} onChange={(event) => setLiveQuery(event.currentTarget.value)} placeholder="Search by title, region, category, or authority…" />
+          </label>
+          {filteredLive.length ? <ul className="workspace-imports">
+            {filteredLive.map((live) => (
+              <li key={live.id}>
+                <span>
+                  <a href={programDetailHref(live.id)} rel="noreferrer">{live.title}</a>
+                  <small> · {live.region} · {live.category} · v{live.live_version ?? 1}</small>
+                </span>
+                <button type="button" className="secondary" disabled={busy} onClick={() => startRevision(live)}>Draft revision</button>
+              </li>
+            ))}
+          </ul> : <p>{livePrograms.length ? "No live listings match your filter." : "No published live listings yet."}</p>}
+        </section>
+      )}
       {showEditorial && workspaceTab === "imports" && (
         <section id="workspace-panel-imports" role="tabpanel" aria-labelledby="workspace-tab-imports" className="panel workspace-members">
           <h2>Source import queue</h2>
-          <p>Claim an imported official guide to create a private draft. Verify the official source before submitting it.</p>
+          <p>Review imported guides before claiming one as a private draft. Imported provenance is shown; verify the official source independently before submitting it.</p>
           {inbox.length ? <ul className="workspace-imports">
             {inbox.map((candidate) => <li key={candidate.source}>
-              <span><a href={candidate.source} rel="noreferrer">{candidate.title}</a><small> · {candidate.category}</small></span>
+              <span><a href={candidate.source} rel="noreferrer">{candidate.title}</a><small> · {candidate.category} · {candidate.authority} ({candidate.region})</small></span>
               <button type="button" className="secondary" disabled={busy} onClick={() => {
                 if (!leaveEditor()) return;
                 void run(async () => {

@@ -197,3 +197,26 @@ test("catalog search exposes cached-response provenance and can force a network 
     "refresh",
   );
 });
+
+test("program detail URL preserves the catalog return filters", async () => {
+  const { programDetailHref, catalogReturnHref } =
+    await import("../src/lib/cloud-programs.ts");
+
+  const returnTo = catalogReturnHref({
+    query: "scholarship",
+    region: "Karnataka",
+    category: "Education",
+    checksOnly: true,
+  });
+
+  const detailUrl = new URL(
+    programDetailHref("program-123", returnTo),
+    "https://kenri.example",
+  );
+
+  assert.equal(detailUrl.searchParams.get("id"), "program-123");
+  assert.equal(
+    detailUrl.searchParams.get("returnTo"),
+    "/?q=scholarship&region=Karnataka&support=Education&private=1#browse",
+  );
+});

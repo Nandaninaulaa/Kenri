@@ -29,7 +29,7 @@ Open [localhost:4173](http://localhost:4173). Serving over HTTP gives the browse
 | `kenri-wasm-runtime.js` | Runtime shim copied from the same Go installation used for the binary |
 | `checks.json` | Selected rulepacks and their review dates, exported by the [asset builder](../../scripts/build-web-assets.mjs) |
 | `programs/detail/index.html` | Dynamic program detail and local Go WASM checker route (`/programs/detail?id=...`) |
-| `sw.js` | Migration worker for browsers that still have the original cache-first worker installed |
+| `sw.js` | Offline PWA service worker (`kenri-v2` cache for app shell and WASM assets, cleaning up legacy `kenri-v1`) |
 
 ## Deploy over HTTPS
 
@@ -40,9 +40,9 @@ The [Vercel workflow](../../.github/workflows/deploy-vercel.yml) runs from `main
 ## Smoke-test the deployed site
 
 1. Open the homepage and verify that live programs load dynamically from `workspace_live_programs` with text, region, and support-type filters. Open any program's `/programs/detail?id=...` page and confirm that attached Go WASM checks load blank and evaluate locally with zero network requests on submit.
-2. Enter 75 and select **Yes** for the applicant's Pension Credit. Submit and confirm that both conditions hold.
-3. Change the age to 74 and submit again. The result should show the age boundary and the official next step should remain available.
-4. Enter 80, answer **No** for the applicant and leave the partner answer blank. The result should ask about the partner. **Clear answers** should remove inputs and the result.
+2. Enter valid values that satisfy the selected program's criteria and submit. Confirm the outcome is `eligible` and official next steps remain available.
+3. Adjust a boundary input (e.g. income, age, or threshold) so a criterion flips. Confirm the result updates locally and the What-If explorer reflects the change.
+4. Leave a required input blank and submit again. Confirm the outcome is `needs_info` with the missing field listed. **Clear answers** should reset inputs and the result.
 5. With the Network panel open, confirm that submitting sends no requests. Repeat on a narrow viewport and with keyboard navigation.
 6. Open another published program with an attached check on `/programs/detail?id=...`. Confirm the questions and official links match the selected program and that none of the previous answers appear.
 
@@ -71,7 +71,7 @@ Use the same checks on a fresh browser profile after publishing. For an existing
 
 Keep a reference to the previously working output or Vercel deployment before publishing. If any critical asset or smoke test fails, restore the entire last working deployment and rerun the checks. A rollback to an expired version still leaves the official guidance available.
 
-When migrating from the original preview, keep `/sw.js` on the same origin. Installed browsers need it to remove the `kenri-v1` cache and retire the old worker. If you want to remove answers saved with the original demo, clear that site's data in your browser.
+When deploying updates, keep `/sw.js` on the same origin. The `kenri-v2` worker cleans up obsolete caches automatically (including legacy `kenri-v1`). To remove locally saved vault entries, use the wipe control inside `VaultPanel` or clear site data in your browser.
 
 ## Troubleshoot the export
 

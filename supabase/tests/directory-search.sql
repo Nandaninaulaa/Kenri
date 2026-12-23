@@ -373,28 +373,28 @@ begin
     raise notice 'PASS: catalog facets';
 
 
-    -- Incomplete timestamp cursor
-    result := public.search_live_programs(
-        cursor_published_at => '2026-12-08T00:00:00Z'
-    );
+    declare
+        full_result jsonb := public.search_live_programs();
+        partial_time_result jsonb;
+        partial_id_result jsonb;
+    begin
+        -- Use a timestamp earlier than every fixture timestamp so an incorrect
+        -- timestamp-only filter cannot accidentally return the full first page.
+        partial_time_result := public.search_live_programs(
+            cursor_published_at => '2026-12-07T00:00:00Z'
+        );
 
-    if jsonb_array_length(result -> 'programs')
-        is distinct from 0 then
-        raise exception 'Incomplete timestamp cursor accepted';
-    end if;
+        partial_id_result := public.search_live_programs(
+            cursor_id => '30000000-0000-4000-8000-000000000001'
+        );
 
+        if partial_time_result is distinct from full_result
+            or partial_id_result is distinct from full_result then
+            raise exception 'Incomplete cursor did not fall back to the first page';
+        end if;
 
-    -- Incomplete UUID cursor
-    result := public.search_live_programs(
-        cursor_id => '30000000-0000-4000-8000-000000000001'
-    );
-
-    if jsonb_array_length(result -> 'programs')
-        is distinct from 0 then
-        raise exception 'Incomplete UUID cursor accepted';
-    end if;
-
-    raise notice 'PASS: cursor validation';
+        raise notice 'PASS: partial cursor fallback';
+    end;
 
 end;
 $$;

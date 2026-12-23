@@ -3,6 +3,7 @@ import { loadWasmEngine } from "./wasm-loader.mjs";
 import {
   collectAnswers,
   evaluateLocal,
+  getCurrencyDecimals,
   isExpired,
   localDate,
   validateConfig,
@@ -71,7 +72,8 @@ const styles = `
     margin-bottom: 8px;
   }
 
-  input[type="number"] {
+  input[type="number"],
+  input[type="date"] {
     display: block;
     width: 100%;
     padding: 10px;
@@ -380,13 +382,24 @@ export class KenriCheck extends HTMLElement {
   return group;
 }
    if (input.type === "int" || input.type === "money") {
+      const decimals =
+        input.type === "money" ? getCurrencyDecimals(input.currency) : null;
+      const step =
+        decimals === 3 ? "0.001" : decimals === 2 ? "0.01" : "1";
+      const inputmode =
+        decimals !== null && decimals > 0 ? "decimal" : "numeric";
+      const labelText =
+        input.type === "money" && input.currency
+          ? `${question.label} (${String(input.currency).trim().toUpperCase()})`
+          : question.label;
+
       const group = element("div", null, {
         class: "question",
       });
 
       const label = element(
         "label",
-        question.label,
+        labelText,
         {
           for: inputId,
           class: "question-title",
@@ -397,10 +410,10 @@ export class KenriCheck extends HTMLElement {
         id: inputId,
         name: input.id,
         type: "number",
-        step: "1",
-        inputmode: "numeric",
+        step,
+        inputmode,
         autocomplete: "off",
-        placeholder: "Enter number",
+        placeholder: input.type === "money" ? "Enter amount" : "Enter number",
         min: question.min,
         max: question.max,
         "aria-describedby": question.hint

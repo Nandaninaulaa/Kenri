@@ -1,5 +1,6 @@
-# Disable automatic PR code reviews; reviews only run if explicitly requested via @coderabbitai.
+# Enable automatic PR review once on non-draft PRs; skip incremental push reviews to preserve quota.
 reviews:
   auto_review:
-    enabled: false
+    enabled: true
+    auto_incremental_review: false
     drafts: false

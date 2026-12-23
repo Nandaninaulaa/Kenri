@@ -8,11 +8,11 @@ import (
 	"io"
 	"net/url"
 	"os"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/SynthReaper/Kenri/apps/monitor"
+	"github.com/SynthReaper/Kenri/packages/engine/rpfile"
 )
 
 func main() {
@@ -42,6 +42,10 @@ func run(
 	allowedHosts := fs.String("allowed-hosts", "", "Comma-separated trusted source hosts for live checks")
 	jsonOut := fs.Bool("json", false, "Emit JSON report instead of text")
 	failOnAlerts := fs.Bool("fail-on-alerts", false, "Exit non-zero when stale or changed programs are flagged")
+	failOnAlert := fs.Bool("fail-on-alert", false, "Alias of --fail-on-alerts (CI watchtower mode)")
+	statePath := fs.String("state", "", "JSON state file of baseline digests for diff alerts (URL/rulepack mode)")
+	workers := fs.Int("workers", 4, "Bounded concurrent workers for URL/rulepack checks")
+	perHostDelay := fs.Duration("per-host-delay", 250*time.Millisecond, "Minimum spacing between requests to the same host")
 
 	if err := fs.Parse(args); err != nil {
 		if err == flag.ErrHelp {
@@ -51,7 +55,11 @@ func run(
 	}
 
 	if (strings.TrimSpace(*urls) != "" || strings.TrimSpace(*rulepacks) != "") && strings.TrimSpace(*inputPath) == "" {
-		return runURLAndRulepackChecks(*urls, *rulepacks, *allowedHosts, stdout, stderr)
+		var override monitor.DigestFetcher
+		if len(overrideFetcher) > 0 {
+			override = overrideFetcher[0]
+		}
+		return runURLAndRulepackChecks(*urls, *rulepacks, *allowedHosts, *statePath, *workers, *perHostDelay, *failOnAlerts || *failOnAlert, override, stdout, stderr)
 	}
 
 	now, err := time.Parse(time.DateOnly, *asOf)
@@ -103,71 +111,105 @@ func run(
 		}
 	}
 
-	if report.Errors > 0 || (*failOnAlerts && report.FlaggedCount > 0) {
+	if report.Errors > 0 || ((*failOnAlerts || *failOnAlert) && report.FlaggedCount > 0) {
 		return 1
 	}
 	return 0
 }
 
-func runURLAndRulepackChecks(urlsRaw, rulepacksRaw, allowedHostsRaw string, stdout, stderr io.Writer) int {
+func runURLAndRulepackChecks(urlsRaw, rulepacksRaw, allowedHostsRaw, statePath string, workers int, perHostDelay time.Duration, failOnAlert bool, override monitor.DigestFetcher, stdout, stderr io.Writer) int {
 	rulepackPaths := splitCommaSeparated(rulepacksRaw)
 
+	targets := splitCommaSeparated(urlsRaw)
 	rulepackURLs := []string{}
+	reviewDueByURL := map[string]string{}
 	hadRulepackError := false
 	for _, path := range rulepackPaths {
-		urlsFromPack, err := extractSourceURLsFromRulepack(path)
+		urlsFromPack, reviewDue, err := loadRulepackSources(path)
 		if err != nil {
 			fmt.Fprintf(stderr, "error loading rulepack %s: %v\n", path, err)
 			hadRulepackError = true
 			continue
 		}
-		rulepackURLs = append(rulepackURLs, urlsFromPack...)
+		for _, u := range urlsFromPack {
+			targets = append(targets, u)
+			rulepackURLs = append(rulepackURLs, u)
+			if reviewDue != "" {
+				reviewDueByURL[u] = reviewDue
+			}
+		}
 	}
 
 	allowedHostValues := splitCommaSeparated(allowedHostsRaw)
 	if len(allowedHostValues) == 0 {
+		// Only rulepack sources auto-allow their hosts, as before;
+		// explicit --urls still need --allowed-hosts so the allowlist
+		// cannot be widened by the URLs being checked.
 		allowedHostValues = sourceHosts(rulepackURLs)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
 	f := monitor.NewFetcher(allowedHostValues)
+	var fetcher monitor.DigestFetcher = f
+	if override != nil {
+		fetcher = override
+	}
 
-	results := []map[string]string{}
-	checkURL := func(raw string) map[string]string {
-		u := strings.TrimSpace(raw)
-		digest, err := f.FetchDigest(ctx, u)
-		status := "ok"
+	var state *monitor.WatchState
+	if statePath != "" {
+		var err error
+		state, err = monitor.LoadWatchState(statePath)
 		if err != nil {
-			status = err.Error()
-			digest = ""
+			fmt.Fprintf(stderr, "load watch state: %v\n", err)
+			return 1
 		}
-		return map[string]string{"url": u, "digest": digest, "status": status}
+		// Prime conditional GETs from the persisted baseline.
+		for u, entry := range state.Entries {
+			f.SeedValidators(u, entry.ETag, entry.LastModified, entry.Digest)
+		}
 	}
 
-	for _, raw := range strings.Split(urlsRaw, ",") {
-		raw = strings.TrimSpace(raw)
-		if raw == "" {
-			continue
-		}
-		results = append(results, checkURL(raw))
-	}
-
-	for _, u := range rulepackURLs {
-		results = append(results, checkURL(u))
+	observations := monitor.CheckURLs(ctx, fetcher, targets, workers, perHostDelay)
+	for i := range observations {
+		observations[i].ReviewDue = reviewDueByURL[observations[i].URL]
 	}
 
 	enc := json.NewEncoder(stdout)
 	enc.SetIndent("", "  ")
+	exitCode := 0
+	if hadRulepackError {
+		exitCode = 1
+	}
+	if state != nil {
+		alerts := monitor.DiffWatch(state, observations, time.Now())
+		report := map[string]any{"results": observations, "alerts": alerts}
+		if err := enc.Encode(report); err != nil {
+			fmt.Fprintf(stderr, "error writing results: %v\n", err)
+			return 1
+		}
+		if err := state.Save(statePath); err != nil {
+			fmt.Fprintf(stderr, "save watch state: %v\n", err)
+			return 1
+		}
+		if failOnAlert && len(alerts) > 0 {
+			exitCode = 1
+		}
+		return exitCode
+	}
+
+	results := make([]map[string]string, 0, len(observations))
+	for _, obs := range observations {
+		results = append(results, map[string]string{
+			"url": obs.URL, "digest": obs.Digest, "status": obs.Status,
+		})
+	}
 	if err := enc.Encode(results); err != nil {
 		fmt.Fprintf(stderr, "error writing results: %v\n", err)
 		return 1
 	}
-	if hadRulepackError {
-		return 1
-	}
-	return 0
+	return exitCode
 }
 
 func writeTextReport(stdout, stderr io.Writer, report monitor.MonitorReport) error {
@@ -274,72 +316,24 @@ func splitCommaSeparated(raw string) []string {
 	return values
 }
 
-func extractSourceURLsFromRulepack(path string) ([]string, error) {
-	data, err := os.ReadFile(path)
+// loadRulepackSources parses a rulepack with rpfile.Load (the canonical
+// parser) instead of manual YAML line scanning, returning its official
+// source URLs and review deadline.
+func loadRulepackSources(path string) ([]string, string, error) {
+	doc, err := rpfile.Load(path)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-
 	var urls []string
-	for _, line := range strings.Split(string(data), "\n") {
-		line = strings.TrimSpace(line)
-		line = stripYAMLCommentOutsideQuotes(line)
-		line = strings.TrimPrefix(line, "- ")
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "source:") ||
-			strings.HasPrefix(line, "url:") ||
-			strings.HasPrefix(line, "official_url:") {
-			parts := strings.SplitN(line, ":", 2)
-			if len(parts) == 2 {
-				u := unquoteYAMLString(strings.TrimSpace(parts[1]))
-				if strings.HasPrefix(u, "http") {
-					urls = append(urls, u)
-				}
-			}
+	for _, src := range doc.Sources {
+		if strings.HasPrefix(src.URL, "http") {
+			urls = append(urls, src.URL)
 		}
 	}
-	return urls, nil
+	return urls, doc.ReviewDeadline(), nil
 }
 
-func stripYAMLCommentOutsideQuotes(line string) string {
-	var quote byte
-	escaped := false
-	for i := 0; i < len(line); i++ {
-		char := line[i]
-		if quote != 0 {
-			if escaped {
-				escaped = false
-				continue
-			}
-			if quote == '"' && char == '\\' {
-				escaped = true
-				continue
-			}
-			if char == quote {
-				quote = 0
-			}
-			continue
-		}
-		if char == '"' || char == '\'' {
-			quote = char
-		} else if char == '#' && (i == 0 || line[i-1] == ' ' || line[i-1] == '\t') {
-			return strings.TrimSpace(line[:i])
-		}
-	}
-	return strings.TrimSpace(line)
-}
-
-func unquoteYAMLString(value string) string {
-	if len(value) < 2 || value[0] != value[len(value)-1] {
-		return value
-	}
-	if value[0] == '"' {
-		if unquoted, err := strconv.Unquote(value); err == nil {
-			return unquoted
-		}
-	}
-	if value[0] == '\'' {
-		return strings.ReplaceAll(value[1:len(value)-1], "''", "'")
-	}
-	return value
+func extractSourceURLsFromRulepack(path string) ([]string, error) {
+	urls, _, err := loadRulepackSources(path)
+	return urls, err
 }

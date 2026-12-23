@@ -44,6 +44,19 @@ test("the exported Go WASM evaluates benefit-specific rules", async (t) => {
   assert.equal(evaluate("canada-dental", { ...dental, retired_pension_exception: true }).outcome, "eligible");
   assert.equal(evaluate("canada-dental", { ...dental, other_private_coverage: true, retired_pension_exception: true }).outcome, "ineligible");
   assert.equal(evaluate("canada-dental", { ...dental, no_own_pension_coverage: true, income_below_limit: false }).outcome, "ineligible");
+
+  const screened = JSON.parse(globalThis.kenriScreen(
+    JSON.stringify([checks["tv-licence"].rulepack, checks["help-to-save"].rulepack, checks["canada-dental"].rulepack]),
+    "",
+    JSON.stringify({ age: 80, receives_pension_credit: true }),
+    checks["tv-licence"].rulepack.effective.from,
+  ));
+  assert.equal(screened.length, 3);
+  const byScheme = Object.fromEntries(screened.map((decision) => [decision.scheme_id, decision]));
+  assert.equal(byScheme["uk.tv-licensing.over-75"].outcome, "eligible");
+  assert.equal(byScheme["uk.hmrc.help-to-save"].outcome, "needs_info");
+  assert.ok(byScheme["uk.hmrc.help-to-save"].missing_inputs.includes("universal_credit"));
+  assert.equal(byScheme["ca.federal.dental-care"].outcome, "needs_info");
     await t.test("shared JSON decision conformance", async (t) => {
     const fixtureURL = new URL(
       "../../../spec/conformance/v0-basic.json",

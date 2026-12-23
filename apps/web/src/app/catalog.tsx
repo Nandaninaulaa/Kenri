@@ -7,6 +7,7 @@ import {
   saveCachedCatalogSearch,
   searchLivePrograms,
   programDetailHref,
+  catalogReturnHref,
   saveProgramHref,
   toCheckFromLive,
   workspaceKey,
@@ -14,8 +15,9 @@ import {
   type ProgramSearchFacets,
 } from "../lib/cloud-programs";
 import { CategoryIcon, Icon } from "./ui-icon";
-import { groupRegions } from "../lib/region-search";
+import { useI18n } from "./locale-provider";
 import { RegionalBundlePanel } from "./regional-bundle-panel";
+import { groupRegions } from "../lib/region-search";
 
 const popular = ["Income & savings", "Health", "Housing", "Education", "Families"];
 const pageSize = 9;
@@ -40,6 +42,7 @@ function readFilters(): Filters {
 }
 
 export function Catalog() {
+  const { t } = useI18n();
   const [filters, setFilters] = useState<Filters>(defaults);
   const [ready, setReady] = useState(false);
 
@@ -295,27 +298,30 @@ setFacets(page.facets);
       <RegionalBundlePanel />
       <div className="catalog">
       <div className="filter-panel panel">
-        <label className="search-field">Search programs<span className="search-input">
+        <p className="screener-callout">
+          <a href="#screen">{t("screener.catalog_link")}</a>
+        </p>
+        <label className="search-field">{t("catalog.search_label")}<span className="search-input">
           <Icon name="search" />
-          <input type="search" value={query} onChange={(event) => change({ ...filters, query: event.target.value })} placeholder="Dental, housing, scholarships…" />
+          <input type="search" value={query} onChange={(event) => change({ ...filters, query: event.target.value })} placeholder={t("catalog.search_placeholder")} />
         </span></label>
         <div className="filters">
-          <label>Country or region<select value={region} onChange={(event) => change({ ...filters, region: event.target.value })}>
-            <option value="">All regions</option>
+          <label>{t("catalog.region_label")}<select value={region} onChange={(event) => change({ ...filters, region: event.target.value })}>
+            <option value="">{t("catalog.all_regions")}</option>
             {groupedRegions.map(({ group, regions: groupNames }) => (
               <optgroup key={group} label={group}>
                 {groupNames.map((name) => <option key={name} value={name}>{name}</option>)}
               </optgroup>
             ))}
           </select></label>
-          <label>Type of support<select value={category} onChange={(event) => change({ ...filters, category: event.target.value })}>
-            <option value="">All types of support</option>
+          <label>{t("catalog.category_label")}<select value={category} onChange={(event) => change({ ...filters, category: event.target.value })}>
+            <option value="">{t("catalog.all_categories")}</option>
             {categories.map((name) => <option key={name}>{name}</option>)}
           </select></label>
         </div>
         <div className="filter-options">
-          <label className="checkbox"><input type="checkbox" checked={checksOnly} onChange={(event) => change({ ...filters, checksOnly: event.target.checked })} /> Private checks only</label>
-          {(query || region || category || checksOnly) && <button className="text-button" type="button" onClick={() => change(defaults)}>Clear filters</button>}
+          <label className="checkbox"><input type="checkbox" checked={checksOnly} onChange={(event) => change({ ...filters, checksOnly: event.target.checked })} /> {t("catalog.checks_only")}</label>
+          {(query || region || category || checksOnly) && <button className="text-button" type="button" onClick={() => change(defaults)}>{t("catalog.clear_filters")}</button>}
         </div>
       </div>
       <div className="catalog-results">
@@ -329,7 +335,7 @@ setFacets(page.facets);
               className="secondary"
               onClick={retrySearch}
             >
-              Retry
+              {t("catalog.retry")}
             </button>
           </div>
         )}
@@ -343,30 +349,30 @@ setFacets(page.facets);
               className="secondary"
               onClick={retrySearch}
             >
-              Retry
+              {t("catalog.retry")}
             </button>
           </div>
         )}
-        <div className="popular" role="group" aria-label="Popular support types">
+        <div className="popular" role="group" aria-label={t("catalog.popular_label")}>
           {popular.map((name) => (
             <button key={name} type="button" aria-pressed={category === name} onClick={() => change({ ...filters, category: category === name ? "" : name })}>{name}</button>
           ))}
         </div>
         <p className="result-count" role="status">
           {loading
-  ? "Loading published programs…"
+  ? t("catalog.loading")
   : cloudError
-    ? "Published programs unavailable"
+    ? t("catalog.unavailable")
     : `${totalCount} ${totalCount === 1 ? "program" : "programs"}`}
         </p>
        {!loading && !cloudError && results.length === 0 ? (
           <div className="panel empty">
             <CategoryIcon category="" />
-            <h3>{catalogCount === 0 ? "No published programs yet" : "No programs match these filters"}</h3>
+            <h3>{catalogCount === 0 ? t("catalog.empty_title") : t("catalog.empty_filtered_title")}</h3>
             <p>{catalogCount === 0 ? "Sign in to the workspace to submit, review, and publish benefit programs." : "Try a different search or browse all programs."}</p>
             {catalogCount === 0
-              ? <Link className="button secondary" href="/workspace/">Open workspace</Link>
-              : <button className="secondary" type="button" onClick={() => change(defaults)}>Reset search</button>}
+              ? <Link className="button secondary" href="/workspace/">{t("catalog.open_workspace")}</Link>
+              : <button className="secondary" type="button" onClick={() => change(defaults)}>{t("catalog.reset_search")}</button>}
           </div>
         ) : (
           <>
@@ -384,12 +390,17 @@ setFacets(page.facets);
                     <div className="card-top">
                       <CategoryIcon category={category || program.category} />
                       <span className={program.hasCheck ? "tag check-tag" : "tag"}>
-                        {program.hasCheck ? `Private check · ${questionCount}q` : "Official guidance"}
+                        {program.hasCheck ? `Private check · ${questionCount}q` : t("catalog.guidance_badge")}
                       </span>
                     </div>
                     <p className="card-meta">{program.region} <span aria-hidden="true">·</span> {program.category}</p>
                     <h3>
-                      <Link href={programDetailHref(program.id)} prefetch={false}>{program.title}</Link>
+                      <Link
+                        href={programDetailHref(program.id, catalogReturnHref(filters))}
+                        prefetch={false}
+                      >
+                        {program.title}
+                      </Link>
                     </h3>
                     <p className="card-description">{program.description}</p>
                     <p className="card-meta">
@@ -397,7 +408,7 @@ setFacets(page.facets);
                     </p>
                     <div className="card-actions">
                       {workspaceKey && <Link className="card-save" href={saveProgramHref(`published-${program.id}`)}
-                        aria-label={`Save ${program.title} for later`} prefetch={false}>Save for later</Link>}
+                        aria-label={`Save ${program.title} for later`} prefetch={false}>{t("catalog.save_for_later")}</Link>}
                       <span className="card-arrow"><Icon name="arrow" /></span>
                     </div>
                   </li>
@@ -424,8 +435,8 @@ setFacets(page.facets);
         onClick={() => void loadMore()}
       >
         {loadingMore
-          ? "Loading more programs…"
-          : "Show more programs"}
+          ? t("catalog.loading_more")
+          : t("catalog.load_more")}
 
         <Icon name="down" />
       </button>

@@ -6,8 +6,32 @@ export function saveProgramHref(key: string) {
   return `/workspace/#save=${encodeURIComponent(key)}`;
 }
 
-export function programDetailHref(id: string) {
-  return `/programs/detail/?id=${encodeURIComponent(id)}`;
+
+export function programDetailHref(id: string, returnTo?: string) {
+  const params = new URLSearchParams({ id });
+
+  if (returnTo) {
+    params.set("returnTo", returnTo);
+  }
+
+  return `/programs/detail/?${params.toString()}`;
+}
+
+export function catalogReturnHref(filters: {
+  query: string;
+  region: string;
+  category: string;
+  checksOnly: boolean;
+}) {
+  const params = new URLSearchParams();
+
+  if (filters.query) params.set("q", filters.query);
+  if (filters.region) params.set("region", filters.region);
+  if (filters.category) params.set("support", filters.category);
+  if (filters.checksOnly) params.set("private", "1");
+
+  const query = params.toString();
+  return `/${query ? `?${query}` : ""}#browse`;
 }
 
 export interface LiveProgram {
@@ -20,6 +44,7 @@ export interface LiveProgram {
   description: string;
   source: string;
   published_at: string;
+  live_version?: number;
   questions_spec?: Record<string, { label: string; hint?: string; min?: number; max?: number }>;
   rulepack_spec?: Record<string, unknown>;
 }
@@ -211,7 +236,7 @@ function findCachedProgram(idOrSlug: string): LiveProgram | null {
       const raw = window.localStorage.getItem(key);
       if (!raw) continue;
       const cached: unknown = JSON.parse(raw);
-      if (!isRecord(cached) || !isRecord(cached.result) || !Array.isArray(cached.result.programs)) continue;
+      if (!isCachedCatalogSearch(cached) || Date.now() - cached.accessedAt > CATALOG_CACHE_TTL_MS) continue;
       const match = cached.result.programs.find((item: unknown) =>
         isRecord(item) && (item.id === idOrSlug || item.slug === idOrSlug));
       if (match) return match as unknown as LiveProgram;
@@ -241,17 +266,7 @@ export async function fetchLiveProgramById(idOrSlug: string, signal?: AbortSigna
     if (!response.ok) return cached;
     const rows: LiveProgram[] = await response.json();
     const program = rows[0] ?? null;
-    if (program) {
-      saveCachedCatalogSearch({}, {
-        programs: [program],
-        total_count: 1,
-        catalog_count: 1,
-        facets: { regions: [program.region], categories: [program.category] },
-        has_more: false,
-        next_cursor: null,
-      });
-    }
-    return program ?? cached;
+    return program;
   } catch {
     if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
     return cached;

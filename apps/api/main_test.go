@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/SynthReaper/Kenri/packages/engine"
 )
@@ -57,6 +58,7 @@ func TestAPISchemesFilteringVersionsAndScreen(t *testing.T) {
 
 	// 4. POST /v1/evaluate bad JSON -> 400
 	badReq := httptest.NewRequest(http.MethodPost, "/v1/evaluate", bytes.NewBufferString("{bad"))
+	badReq.Header.Set("Content-Type", "application/json")
 	badRec := httptest.NewRecorder()
 	mux.ServeHTTP(badRec, badReq)
 	if badRec.Code != http.StatusBadRequest {
@@ -87,6 +89,7 @@ func TestAPISchemesFilteringVersionsAndScreen(t *testing.T) {
 	}
 	b, _ := json.Marshal(screenPayload)
 	sReq := httptest.NewRequest(http.MethodPost, "/v1/screen", bytes.NewReader(b))
+	sReq.Header.Set("Content-Type", "application/json")
 	sRec := httptest.NewRecorder()
 	mux.ServeHTTP(sRec, sReq)
 	if sRec.Code != http.StatusOK {
@@ -135,6 +138,7 @@ func TestScreenUsesCatalogWithoutRulepacks(t *testing.T) {
 		"/v1/screen",
 		strings.NewReader(body),
 	)
+	req.Header.Set("Content-Type", "application/json")
 
 	rec := httptest.NewRecorder()
 
@@ -199,6 +203,7 @@ func TestScreenUnknownJurisdiction(t *testing.T) {
             "inputs": {}
         }`),
 	)
+	req.Header.Set("Content-Type", "application/json")
 
 	rec := httptest.NewRecorder()
 
@@ -255,6 +260,7 @@ func TestScreenRejectsInvalidAsOf(t *testing.T) {
 				"/v1/screen",
 				bytes.NewReader(payload),
 			)
+			req.Header.Set("Content-Type", "application/json")
 
 			rec := httptest.NewRecorder()
 
@@ -281,6 +287,7 @@ func TestScreenUnavailableCatalog(t *testing.T) {
             "inputs": {}
         }`),
 	)
+	req.Header.Set("Content-Type", "application/json")
 
 	rec := httptest.NewRecorder()
 
@@ -308,6 +315,7 @@ func TestScreenReturnsDeterministicOrder(t *testing.T) {
                 "inputs": {}
             }`),
 		)
+		req.Header.Set("Content-Type", "application/json")
 
 		rec := httptest.NewRecorder()
 
@@ -375,7 +383,7 @@ func TestPacketEndpoint(t *testing.T) {
 			code:   "invalid_as_of",
 		},
 		{
-			name: "valid request unavailable",
+			name: "valid request without worker config",
 			body: `{
                 "scheme_id": "in.example.merit-scholarship",
                 "version": "0.2.0",
@@ -383,8 +391,8 @@ func TestPacketEndpoint(t *testing.T) {
                 "consent": true,
                 "inputs": {}
             }`,
-			status: http.StatusNotImplemented,
-			code:   "packet_generation_unavailable",
+			status: http.StatusServiceUnavailable,
+			code:   "packet_service_unavailable",
 		},
 	}
 
@@ -468,6 +476,7 @@ func TestScreenRejectsInputOverrides(t *testing.T) {
 			"/v1/screen",
 			bytes.NewReader(payload),
 		)
+		req.Header.Set("Content-Type", "application/json")
 
 		rec := httptest.NewRecorder()
 
@@ -616,6 +625,7 @@ func TestScreenNormalizesExplicitJurisdiction(t *testing.T) {
 		"/v1/screen",
 		strings.NewReader(body),
 	)
+	req.Header.Set("Content-Type", "application/json")
 
 	rec := httptest.NewRecorder()
 
@@ -748,13 +758,17 @@ func TestEvaluateValidAndBodyLimit(t *testing.T) {
 	mux := NewMux("../../rulepacks")
 	payload := `{"as_of":"2026-06-01","inputs":{"enrolled":true},"rulepack":{"schema_version":1,"id":"in.example.merit-scholarship","version":"0.2.0","status":"draft","jurisdiction":"IN","authority":"Example","effective":{"from":"2026-04-01"},"inputs":[],"criteria":[{"id":"enrolled","kind":"require","when":"enrolled","source":"notif","clause":"3(c)"}]}}`
 	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/evaluate", strings.NewReader(payload)))
+	req := httptest.NewRequest(http.MethodPost, "/v1/evaluate", strings.NewReader(payload))
+	req.Header.Set("Content-Type", "application/json")
+	mux.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "eligible") {
 		t.Fatalf("valid evaluate: got %d %s", rec.Code, rec.Body.String())
 	}
 	big := strings.NewReader(strings.Repeat(" ", maxBodyBytes+1))
 	rec = httptest.NewRecorder()
-	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/evaluate", big))
+	bigReq := httptest.NewRequest(http.MethodPost, "/v1/evaluate", big)
+	bigReq.Header.Set("Content-Type", "application/json")
+	mux.ServeHTTP(rec, bigReq)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("oversized body: got %d, want 400", rec.Code)
 	}
@@ -765,4 +779,144 @@ func TestNewServerTimeouts(t *testing.T) {
 	if srv.ReadHeaderTimeout == 0 || srv.ReadTimeout == 0 || srv.WriteTimeout == 0 || srv.IdleTimeout == 0 {
 		t.Fatalf("all timeouts must be set: %+v", srv)
 	}
+}
+
+func TestJSONSecurityHeadersAndContentTypeEnforcement(t *testing.T) {
+	mux := NewMux("../../rulepacks")
+
+	// Success response headers.
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	if rec.Header().Get("Cache-Control") != "no-store" || rec.Header().Get("X-Content-Type-Options") != "nosniff" {
+		t.Fatalf("missing security headers on 200: %v", rec.Header())
+	}
+
+	// Error response headers and 415 enforcement on /v1/evaluate and /v1/screen.
+	for _, path := range []string{"/v1/evaluate", "/v1/screen"} {
+		for _, ct := range []string{"", "text/plain", "invalid/type;;"} {
+			req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{}`))
+			if ct != "" {
+				req.Header.Set("Content-Type", ct)
+			}
+			rec := httptest.NewRecorder()
+			mux.ServeHTTP(rec, req)
+			if rec.Code != http.StatusUnsupportedMediaType {
+				t.Errorf("%s Content-Type=%q: got %d, want 415", path, ct, rec.Code)
+			}
+			if rec.Header().Get("Cache-Control") != "no-store" || rec.Header().Get("X-Content-Type-Options") != "nosniff" {
+				t.Errorf("%s missing security headers on 415: %v", path, rec.Header())
+			}
+		}
+	}
+}
+
+func TestPacketForwardingToWorker(t *testing.T) {
+	const secret = "shared-worker-secret"
+	validBody := `{
+		"scheme_id": "in.example.merit-scholarship",
+		"version": "0.2.0",
+		"as_of": "2026-12-10",
+		"consent": true,
+		"inputs": {"dob": "2005-01-15"}
+	}`
+
+	t.Run("forwards request with bearer auth and returns data envelope", func(t *testing.T) {
+		worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/v1/render" || r.Method != http.MethodPost {
+				t.Errorf("unexpected worker request: %s %s", r.Method, r.URL.Path)
+			}
+			if got := r.Header.Get("Authorization"); got != "Bearer "+secret {
+				t.Errorf("unexpected auth header: %q", got)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"scheme_id":"in.example.merit-scholarship","version":"0.2.0","template":"in.example.merit-scholarship.json","fields":{"applicant_dob":"2005-01-15"}}`))
+		}))
+		defer worker.Close()
+
+		mux := NewMuxWithConfig(APIConfig{
+			CatalogRoot: "../../rulepacks",
+			Worker: PacketWorkerConfig{
+				URL:        worker.URL,
+				AuthToken:  secret,
+				Timeout:    2 * time.Second,
+				HTTPClient: worker.Client(),
+			},
+		})
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/packets", strings.NewReader(validBody)))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+		}
+		if !strings.Contains(rec.Body.String(), `"applicant_dob":"2005-01-15"`) {
+			t.Fatalf("unexpected packet response: %s", rec.Body.String())
+		}
+	})
+
+	t.Run("maps worker errors safely without leaking secret or url", func(t *testing.T) {
+		cases := []struct {
+			name         string
+			workerStatus int
+			contentType  string
+			workerBody   string
+			wantStatus   int
+		}{
+			{"not found", http.StatusNotFound, "application/json", `{"error":"internal path /secret"}`, http.StatusNotFound},
+			{"missing field", http.StatusUnprocessableEntity, "application/json", `{"error":"bad field"}`, http.StatusUnprocessableEntity},
+			{"auth failure", http.StatusUnauthorized, "application/json", `{"error":"bad token"}`, http.StatusBadGateway},
+			{"malformed json", http.StatusOK, "application/json", `{not-json`, http.StatusBadGateway},
+			{"wrong content type", http.StatusOK, "text/plain", `ok`, http.StatusBadGateway},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", tc.contentType)
+					w.WriteHeader(tc.workerStatus)
+					_, _ = w.Write([]byte(tc.workerBody))
+				}))
+				defer worker.Close()
+
+				mux := NewMuxWithConfig(APIConfig{
+					CatalogRoot: "../../rulepacks",
+					Worker: PacketWorkerConfig{
+						URL:        worker.URL,
+						AuthToken:  secret,
+						Timeout:    2 * time.Second,
+						HTTPClient: worker.Client(),
+					},
+				})
+				rec := httptest.NewRecorder()
+				mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/packets", strings.NewReader(validBody)))
+				if rec.Code != tc.wantStatus {
+					t.Errorf("got %d, want %d (%s)", rec.Code, tc.wantStatus, rec.Body.String())
+				}
+				if strings.Contains(rec.Body.String(), worker.URL) || strings.Contains(rec.Body.String(), secret) || strings.Contains(rec.Body.String(), "/secret") {
+					t.Errorf("response leaked internal details: %s", rec.Body.String())
+				}
+			})
+		}
+	})
+
+	t.Run("returns 504 on worker timeout", func(t *testing.T) {
+		worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case <-time.After(300 * time.Millisecond):
+			case <-r.Context().Done():
+			}
+		}))
+		defer worker.Close()
+
+		mux := NewMuxWithConfig(APIConfig{
+			CatalogRoot: "../../rulepacks",
+			Worker: PacketWorkerConfig{
+				URL:       worker.URL,
+				AuthToken: secret,
+				Timeout:   30 * time.Millisecond,
+			},
+		})
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/packets", strings.NewReader(validBody)))
+		if rec.Code != http.StatusGatewayTimeout {
+			t.Fatalf("expected 504, got %d: %s", rec.Code, rec.Body.String())
+		}
+	})
 }

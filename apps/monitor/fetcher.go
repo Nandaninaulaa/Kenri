@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -21,9 +22,23 @@ const (
 )
 
 // Fetcher performs allowlisted, SSRF-safe HTTP fetches of official source pages.
+// It caches robots.txt per origin and HTTP validators (ETag /
+// Last-Modified) per URL, so repeat checks are cheap conditional GETs.
 type Fetcher struct {
 	AllowedHosts map[string]bool
 	Client       *http.Client
+	// RobotsTTL bounds how long a cached robots.txt is reused.
+	RobotsTTL time.Duration
+
+	mu         sync.Mutex
+	robots     map[string]robotsEntry
+	validators map[string]validatorEntry
+}
+
+type validatorEntry struct {
+	etag         string
+	lastModified string
+	digest       string
 }
 
 // NewFetcher builds a Fetcher with DNS/IP SSRF protections on both initial and redirect hops.
@@ -32,7 +47,7 @@ func NewFetcher(allowedHosts []string) *Fetcher {
 	for _, h := range allowedHosts {
 		allow[strings.ToLower(strings.TrimSpace(h))] = true
 	}
-	f := &Fetcher{AllowedHosts: allow}
+	f := &Fetcher{AllowedHosts: allow, RobotsTTL: time.Hour, robots: map[string]robotsEntry{}, validators: map[string]validatorEntry{}}
 	dialer := &net.Dialer{Timeout: 5 * time.Second}
 	tr := &http.Transport{
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
@@ -119,11 +134,25 @@ func (f *Fetcher) FetchDigest(ctx context.Context, rawURL string) (string, error
 		return "", err
 	}
 	req.Header.Set("User-Agent", UserAgent)
+	f.mu.Lock()
+	cached, hasCached := f.validators[rawURL]
+	f.mu.Unlock()
+	if hasCached && cached.digest != "" {
+		if cached.etag != "" {
+			req.Header.Set("If-None-Match", cached.etag)
+		}
+		if cached.lastModified != "" {
+			req.Header.Set("If-Modified-Since", cached.lastModified)
+		}
+	}
 	resp, err := f.Client.Do(req)
 	if err != nil {
 		return "", err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotModified && hasCached && cached.digest != "" {
+		return cached.digest, nil
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return "", fmt.Errorf("unexpected HTTP status %d", resp.StatusCode)
 	}
@@ -145,11 +174,48 @@ func (f *Fetcher) FetchDigest(ctx context.Context, rawURL string) (string, error
 		resp.Header.Get("Content-Type"),
 	)
 
+	var digest string
 	if contentType == "text/html" ||
 		contentType == "application/xhtml+xml" {
-		return NormalizeAndHash(string(body)), nil
+		digest = NormalizeAndHash(string(body))
+	} else {
+		sum := sha256.Sum256(body)
+		digest = hex.EncodeToString(sum[:])
 	}
+	etag, lm := resp.Header.Get("ETag"), resp.Header.Get("Last-Modified")
+	f.mu.Lock()
+	if etag != "" || lm != "" {
+		if f.validators == nil {
+			f.validators = map[string]validatorEntry{}
+		}
+		f.validators[rawURL] = validatorEntry{etag: etag, lastModified: lm, digest: digest}
+	} else {
+		// A 200 with no validators supersedes any cached entry; keeping
+		// it would let a later 304 return the stale digest.
+		delete(f.validators, rawURL)
+	}
+	f.mu.Unlock()
+	return digest, nil
+}
 
-	sum := sha256.Sum256(body)
-	return hex.EncodeToString(sum[:]), nil
+// SeedValidators primes the conditional-GET cache from persisted state so a
+// fresh process can still send If-None-Match / If-Modified-Since.
+func (f *Fetcher) SeedValidators(url, etag, lastModified, digest string) {
+	if digest == "" || (etag == "" && lastModified == "") {
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.validators == nil {
+		f.validators = map[string]validatorEntry{}
+	}
+	f.validators[url] = validatorEntry{etag: etag, lastModified: lastModified, digest: digest}
+}
+
+// Validators returns the cached validators for a URL, if any.
+func (f *Fetcher) Validators(url string) (etag, lastModified string, ok bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	v, ok := f.validators[url]
+	return v.etag, v.lastModified, ok
 }

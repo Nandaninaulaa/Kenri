@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 const root = fileURLToPath(new URL("../../..", import.meta.url));
 
 test("home page renders #browse, #checks, and #updates matching layout nav anchors", () => {
-  const pageSrc = readFileSync(join(root, "apps/web/src/app/page.tsx"), "utf8");
+  const pageSrc = readFileSync(join(root, "apps/web/src/app/home-content.tsx"), "utf8");
   assert.match(pageSrc, /id="browse"/);
   assert.match(pageSrc, /id="checks"/);
   assert.match(pageSrc, /id="updates"/);

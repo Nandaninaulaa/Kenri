@@ -24,4 +24,6 @@ Before integrating persistence, define key lifetime, passphrase recovery behavio
 
 ## Implementation and verification
 
-The [vault module](../../packages/consent/vault.mjs) and [receipt module](../../packages/consent/receipts.mjs) implement library primitives. The [consent tests](../../packages/consent/consent.test.mjs) exercise encryption and signature handling. The public preview keeps answers in memory. Browser persistence and a user-facing consent workflow remain integration work.
+The [vault module](../../packages/consent/vault.mjs) (PBKDF2-HMAC-SHA256 passphrase encryption, WebAuthn PRF v2 encryption, and dual-slot v3 encryption), [receipt module](../../packages/consent/receipts.mjs) (ECDSA P-256 signing and verification), and [sharing module](../../packages/consent/sharing.mjs) (ephemeral-static ECDH P-256 with `AES-GCM` AAD binding) implement the library primitives. The [consent tests](../../packages/consent/consent.test.mjs) exercise encryption, key validation, and signature handling.
+
+In the web app (`apps/web`), the encrypted citizen vault is integrated via [`VaultPanel`](../../apps/web/src/app/programs/detail/vault-panel.tsx) (IndexedDB persistence with passphrase and WebAuthn PRF passkey unlock), and answer-free signed receipts with local ECDH handoff are integrated via [`EligibilityReceiptPanel`](../../apps/web/src/app/programs/detail/eligibility-receipt-panel.tsx). Both stay strictly inside the browser tab with zero network exfiltration.

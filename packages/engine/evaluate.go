@@ -5,20 +5,33 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"math"
 	"sort"
 )
 
 // Evaluate deterministically evaluates a Rulepack against Inputs at an ISO date (YYYY-MM-DD).
 // No wall clock, RNG, or map iteration order affects the output (Invariant I1).
+// Callers evaluating the same rulepack repeatedly should Compile it once and
+// use (*CompiledRulepack).Evaluate instead of re-parsing on every call.
 func Evaluate(rp *Rulepack, in Inputs, asOf string, opt Options) (Decision, error) {
-	if rp == nil {
-		return Decision{}, errors.New("rulepack is nil")
+	compiled, err := Compile(rp)
+	if err != nil {
+		return Decision{}, err
 	}
+	return compiled.Evaluate(in, asOf, opt)
+}
+
+// Evaluate runs a compiled rulepack against Inputs at an ISO date
+// (YYYY-MM-DD), validating provided values against the declared input specs.
+func (c *CompiledRulepack) Evaluate(in Inputs, asOf string, opt Options) (Decision, error) {
+	rp := c.rp
 	if _, _, _, err := parseISODate(asOf); err != nil {
 		return Decision{}, errors.New("as_of must be YYYY-MM-DD")
 	}
+	if err := c.validateInputs(in); err != nil {
+		return Decision{}, err
+	}
 
-	rpDigest := sha256HexJSON(rp)
 	dec := Decision{
 		SchemeID:       rp.ID,
 		Version:        rp.Version,
@@ -26,30 +39,20 @@ func Evaluate(rp *Rulepack, in Inputs, asOf string, opt Options) (Decision, erro
 		AsOf:           asOf,
 		MissingInputs:  []string{},
 		Criteria:       []CriterionResult{},
-		Verify:         []VerifyItem{},
-		Assurance:      AssuranceSelfDeclared,
-		RulepackDigest: rpDigest,
-	}
-
-	for _, c := range rp.Criteria {
-		if c.Kind == "verify" {
-			dec.Verify = append(dec.Verify, VerifyItem{
-				ID:       c.ID,
-				TextKey:  c.TextKey,
-				SourceID: c.Source,
-				Clause:   c.Clause,
-			})
-		}
+		Verify:         append([]VerifyItem{}, c.verify...),
+		Assurance:      c.assuranceFor(in, opt.Provenances),
+		RulepackDigest: c.digest,
 	}
 
 	// 1. Check effective interval.
 	if asOf < rp.Effective.From || (rp.Effective.To != nil && asOf > *rp.Effective.To) {
 		dec.Outcome = OutcomeNotInForce
-		dec.DecisionDigest = computeDecisionDigest(rpDigest, in, asOf, dec.Outcome)
+		dec.DecisionDigest = computeDecisionDigest(c.digest, in, asOf, &dec)
 		return dec, nil
 	}
 
-	// 2. Build evaluation environment with inputs, effective-dated parameters, and derived ASTs.
+	// 2. Build evaluation environment with inputs and effective-dated
+	// parameters. Derived/criteria ASTs come from Compile.
 	env := make(map[string]any, len(in)+len(rp.Parameters)+1)
 	env["as_of"] = asOf
 	for k, v := range in {
@@ -60,30 +63,26 @@ func Evaluate(rp *Rulepack, in Inputs, asOf string, opt Options) (Decision, erro
 			env[p.ID] = v
 		}
 	}
-	derivedAST := make(map[string]*exprNode, len(rp.Derived))
-	for _, d := range rp.Derived {
-		node, err := parseExpr(d.Expr)
-		if err != nil {
-			return Decision{}, err
-		}
-		derivedAST[d.ID] = node
-	}
 
-	// 3. Evaluate each require/exclude criterion under Kleene K3.
+	// 3. Evaluate each require/exclude criterion under Kleene K3. One
+	// evalCtx is shared across criteria so derived values memoize for the
+	// whole evaluation; fuel is therefore a per-evaluation budget.
+	ctx := &evalCtx{
+		env:     env,
+		derived: c.derived,
+		memo:    make(map[string]k3Val, len(c.derived)),
+		active:  make(map[string]bool, len(c.derived)),
+	}
 	missingSet := make(map[string]struct{})
 	hasIneligible := false
 	hasUnknown := false
 
-	for _, c := range rp.Criteria {
-		if c.Kind == "verify" {
+	for _, cc := range c.criteria {
+		crit := cc.criterion
+		if crit.Kind == "verify" {
 			continue
 		}
-		ast, err := parseExpr(c.When)
-		if err != nil {
-			return Decision{}, err
-		}
-		ctx := &evalCtx{env: env, derived: derivedAST}
-		kv, err := ctx.eval(ast)
+		kv, err := ctx.eval(cc.ast)
 		if err != nil {
 			return Decision{}, err
 		}
@@ -94,7 +93,7 @@ func Evaluate(rp *Rulepack, in Inputs, asOf string, opt Options) (Decision, erro
 			tri = TriUnknown
 			hasUnknown = true
 			for k := range kv.deps {
-				if _, isDerived := derivedAST[k]; !isDerived && k != "as_of" {
+				if _, isDerived := c.derived[k]; !isDerived && k != "as_of" {
 					missingSet[k] = struct{}{}
 				}
 			}
@@ -109,17 +108,17 @@ func Evaluate(rp *Rulepack, in Inputs, asOf string, opt Options) (Decision, erro
 				tri = TriFalse
 			}
 			used = sortedKeys(kv.deps)
-			if (c.Kind == "require" && tri == TriFalse) || (c.Kind == "exclude" && tri == TriTrue) {
+			if (crit.Kind == "require" && tri == TriFalse) || (crit.Kind == "exclude" && tri == TriTrue) {
 				hasIneligible = true
 			}
 		}
 
 		dec.Criteria = append(dec.Criteria, CriterionResult{
-			ID:         c.ID,
-			Kind:       c.Kind,
-			SourceID:   c.Source,
-			Clause:     c.Clause,
-			ReasonKey:  c.ReasonKey,
+			ID:         crit.ID,
+			Kind:       crit.Kind,
+			SourceID:   crit.Source,
+			Clause:     crit.Clause,
+			ReasonKey:  crit.ReasonKey,
 			Result:     tri,
 			InputsUsed: used,
 		})
@@ -129,7 +128,7 @@ func Evaluate(rp *Rulepack, in Inputs, asOf string, opt Options) (Decision, erro
 	case hasIneligible:
 		dec.Outcome = OutcomeIneligible
 		if opt.IncludeHints {
-			dec.Hints = computeHints(rp, in, asOf)
+			dec.Hints = computeHints(c, in, asOf)
 		}
 	case hasUnknown:
 		dec.Outcome = OutcomeNeedsInfo
@@ -138,10 +137,13 @@ func Evaluate(rp *Rulepack, in Inputs, asOf string, opt Options) (Decision, erro
 		dec.Outcome = OutcomeEligible
 	}
 
-	dec.DecisionDigest = computeDecisionDigest(rpDigest, in, asOf, dec.Outcome)
+	dec.DecisionDigest = computeDecisionDigest(c.digest, in, asOf, &dec)
 	return dec, nil
 }
 
+// toInt64 converts integral values only. A non-integer float is rejected
+// rather than silently truncated (1.9 must not become 1 in a money/int
+// comparison); use Decimal for fractional values.
 func toInt64(v any) (int64, bool) {
 	switch n := v.(type) {
 	case int:
@@ -149,7 +151,14 @@ func toInt64(v any) (int64, bool) {
 	case int64:
 		return n, true
 	case float64:
+		if math.IsNaN(n) || math.IsInf(n, 0) || n != math.Trunc(n) ||
+			n < math.MinInt64 || n >= 9223372036854775808.0 { // 2^63, first float above MaxInt64
+			return 0, false
+		}
 		return int64(n), true
+	case json.Number:
+		i, err := n.Int64()
+		return i, err == nil
 	case Decimal:
 		if n.Normalize().Scale == 0 {
 			return n.Normalize().Scaled, true
@@ -160,7 +169,14 @@ func toInt64(v any) (int64, bool) {
 	}
 }
 
-func computeDecisionDigest(rpDigest string, in Inputs, asOf string, outcome Outcome) string {
+const decisionDigestDomain = "kenri:decision_digest:v1\x00"
+
+// computeDecisionDigest binds the digest to everything a reader relies on:
+// the rulepack, the inputs, the date, and the resulting outcome, per-
+// criterion results, verify list, and assurance — not just the outcome.
+// It uses an explicit domain-separation prefix so unrelated JSON hashes
+// cannot collide with a decision digest.
+func computeDecisionDigest(rpDigest string, in Inputs, asOf string, dec *Decision) string {
 	keys := make([]string, 0, len(in))
 	for k := range in {
 		keys = append(keys, k)
@@ -171,16 +187,30 @@ func computeDecisionDigest(rpDigest string, in Inputs, asOf string, outcome Outc
 	for _, k := range keys {
 		ordered = append(ordered, k, in[k])
 	}
-	return sha256HexJSON(struct {
-		RulepackDigest string  `json:"rulepack_digest"`
-		Inputs         []any   `json:"inputs"`
-		AsOf           string  `json:"as_of"`
-		Outcome        Outcome `json:"outcome"`
+	criteria := dec.Criteria
+	if criteria == nil {
+		criteria = []CriterionResult{}
+	}
+	verify := dec.Verify
+	if verify == nil {
+		verify = []VerifyItem{}
+	}
+	return sha256HexDomainJSON(decisionDigestDomain, struct {
+		RulepackDigest string            `json:"rulepack_digest"`
+		Inputs         []any             `json:"inputs"`
+		AsOf           string            `json:"as_of"`
+		Outcome        Outcome           `json:"outcome"`
+		Criteria       []CriterionResult `json:"criteria"`
+		Verify         []VerifyItem      `json:"verify"`
+		Assurance      string            `json:"assurance"`
 	}{
 		RulepackDigest: rpDigest,
 		Inputs:         ordered,
 		AsOf:           asOf,
-		Outcome:        outcome,
+		Outcome:        dec.Outcome,
+		Criteria:       criteria,
+		Verify:         verify,
+		Assurance:      dec.Assurance,
 	})
 }
 
@@ -188,4 +218,12 @@ func sha256HexJSON(v any) string {
 	b, _ := json.Marshal(v)
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
+}
+
+func sha256HexDomainJSON(domain string, v any) string {
+	b, _ := json.Marshal(v)
+	h := sha256.New()
+	_, _ = h.Write([]byte(domain))
+	_, _ = h.Write(b)
+	return hex.EncodeToString(h.Sum(nil))
 }

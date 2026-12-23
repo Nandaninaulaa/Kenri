@@ -1,10 +1,36 @@
 package engine
 
-import "strings"
+import (
+	"sort"
+	"strings"
+	"sync"
+)
 
 // SchemeIndex pre-indexes rulepacks by jurisdiction.
 type SchemeIndex struct {
 	ByJurisdiction map[string][]*Rulepack
+
+	mu       sync.Mutex
+	compiled map[*Rulepack]*CompiledRulepack
+}
+
+// compiledFor returns the cached compiled form of rp, compiling on first
+// use so catalog screens do not re-parse every rulepack on every call.
+func (idx *SchemeIndex) compiledFor(rp *Rulepack) (*CompiledRulepack, error) {
+	idx.mu.Lock()
+	defer idx.mu.Unlock()
+	if idx.compiled == nil {
+		idx.compiled = make(map[*Rulepack]*CompiledRulepack)
+	}
+	if c, ok := idx.compiled[rp]; ok {
+		return c, nil
+	}
+	c, err := Compile(rp)
+	if err != nil {
+		return nil, err
+	}
+	idx.compiled[rp] = c
+	return c, nil
 }
 
 func normalizeJurisdiction(jurisdiction string) string {
@@ -130,8 +156,15 @@ func (idx *SchemeIndex) screen(
 	if jurisdiction != "" {
 		targets = idx.ByJurisdiction[jurisdiction]
 	} else {
-		for _, list := range idx.ByJurisdiction {
-			targets = append(targets, list...)
+		// Deterministic cross-jurisdiction order (Invariant I1): sort
+		// jurisdiction keys instead of ranging the map.
+		jurisdictions := make([]string, 0, len(idx.ByJurisdiction))
+		for j := range idx.ByJurisdiction {
+			jurisdictions = append(jurisdictions, j)
+		}
+		sort.Strings(jurisdictions)
+		for _, j := range jurisdictions {
+			targets = append(targets, idx.ByJurisdiction[j]...)
 		}
 	}
 
@@ -140,8 +173,12 @@ func (idx *SchemeIndex) screen(
 	for _, rp := range targets {
 		filteredInputs := filterInputs(rp, in)
 
-		dec, err := Evaluate(
-			rp,
+		compiled, err := idx.compiledFor(rp)
+		if err != nil {
+			return nil, err
+		}
+
+		dec, err := compiled.Evaluate(
 			filteredInputs,
 			asOf,
 			opt,

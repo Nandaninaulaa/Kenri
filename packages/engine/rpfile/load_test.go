@@ -127,6 +127,65 @@ sources:
 	}
 }
 
+func TestLoadParameterSunsetDate(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "rulepack.yaml")
+	data := `
+schema_version: 1
+id: test.sunset
+version: 0.1.0
+status: draft
+effective:
+  from: 2026-01-01
+inputs:
+  - id: income
+    type: money
+parameters:
+  - id: income_cap
+    type: money
+    values:
+      - from: 2026-01-01
+        to: 2026-06-30
+        value: 1000
+    source: notif
+    clause: "1"
+criteria:
+  - id: cap
+    kind: exclude
+    when: "income > income_cap"
+    source: notif
+    clause: "1"
+tests:
+  - name: inside window
+    as_of: 2026-06-30
+    given:
+      income: 900
+    expect: eligible
+`
+	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	doc, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(doc.Rulepack.Parameters) != 1 || len(doc.Rulepack.Parameters[0].Values) != 1 {
+		t.Fatalf("expected one parameter value, got %+v", doc.Rulepack.Parameters)
+	}
+	pv := doc.Rulepack.Parameters[0].Values[0]
+	if pv.From != "2026-01-01" || pv.To != "2026-06-30" {
+		t.Fatalf("expected inclusive sunset dates, got %+v", pv)
+	}
+	if errs := Lint(doc); len(errs) != 0 {
+		t.Fatalf("unexpected lint errors: %v", errs)
+	}
+
+	doc.Rulepack.Parameters[0].Values[0].To = "2025-12-31"
+	if errs := Lint(doc); len(errs) == 0 {
+		t.Fatal("expected lint error when sunset precedes from")
+	}
+}
+
 func TestReviewDeadline(t *testing.T) {
 	tests := []struct {
 		name      string

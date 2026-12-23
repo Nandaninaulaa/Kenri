@@ -49,33 +49,36 @@ jobs:
             const files = await github.paginate(github.rest.pulls.listFiles, {
               owner, repo, pull_number: prNumber, per_page: 100,
             });
-            const labels = new Set();
+            const desired = new Set();
 
-            // 1. Area labels from changed file paths
+            // 1. Area labels from changed file paths (used as fallback when no linked issue provides area/*)
+            const pathAreas = new Set();
             for (const f of files) {
               const p = f.filename;
-              if (p.startsWith('packages/engine/') || p.startsWith('tools/') || p.startsWith('spec/')) labels.add('area/engine');
-              if (p.startsWith('apps/web/') || p.startsWith('packages/consent/')) labels.add('area/web');
-              if (p.startsWith('packages/packet/') || p.startsWith('packages/form-templates/')) labels.add('area/packet');
-              if (p.startsWith('apps/api/') || p.startsWith('packages/sdk-')) labels.add('area/api');
-              if (p.startsWith('apps/monitor/')) labels.add('area/monitor');
-              if (p.startsWith('rulepacks/')) labels.add('area/rulepacks');
-              if (p.startsWith('docs/') || p.endsWith('.md')) labels.add('area/docs');
-              if (p.startsWith('.github/') || p.startsWith('scripts/') || p === 'Makefile' || p === 'vercel.json') labels.add('area/ci');
+              if (p.startsWith('packages/engine/') || p.startsWith('tools/') || p.startsWith('spec/')) pathAreas.add('area/engine');
+              if (p.startsWith('apps/web/') || p.startsWith('packages/consent/')) pathAreas.add('area/web');
+              if (p.startsWith('packages/packet/') || p.startsWith('packages/form-templates/')) pathAreas.add('area/packet');
+              if (p.startsWith('apps/api/') || p.startsWith('packages/sdk-')) pathAreas.add('area/api');
+              if (p.startsWith('apps/monitor/')) pathAreas.add('area/monitor');
+              if (p.startsWith('rulepacks/')) pathAreas.add('area/rulepacks');
+              if (p.startsWith('docs/') || p.endsWith('.md')) pathAreas.add('area/docs');
+              if (p.startsWith('.github/') || p.startsWith('scripts/') || p === 'Makefile' || p === 'vercel.json') pathAreas.add('area/ci');
             }
 
-            // 2. Type label from PR title prefix (if conventional)
+            // 2. Type label from PR title prefix (used as fallback when no linked issue provides type/*)
+            const titleTypes = new Set();
             const title = (pr.title || '').toLowerCase();
-            if (/^feat(\(|:)/.test(title)) labels.add('type/feature');
-            else if (/^fix(\(|:)/.test(title)) labels.add('type/bug');
-            else if (/^docs(\(|:)/.test(title)) labels.add('type/docs');
-            else if (/^sec(urity)?(\(|:)/.test(title)) labels.add('type/security');
-            else if (/^(chore|ci|test|refactor|build)(\(|:)/.test(title)) labels.add('type/chore');
+            if (/^feat(\(|:)/.test(title)) titleTypes.add('type/feature');
+            else if (/^fix(\(|:)/.test(title)) titleTypes.add('type/bug');
+            else if (/^docs(\(|:)/.test(title)) titleTypes.add('type/docs');
+            else if (/^sec(urity)?(\(|:)/.test(title)) titleTypes.add('type/security');
+            else if (/^(chore|ci|test|refactor|build)(\(|:)/.test(title)) titleTypes.add('type/chore');
 
             // 3. AI-assisted label from PR template checkbox
             const body = pr.body || '';
-            if (/- \[x\]\s*AI tools were used/i.test(body)) {
-              labels.add('ai-assisted');
+            const hasAiCheckbox = /- \[x\]\s*AI tools were used/i.test(body);
+            if (hasAiCheckbox) {
+              desired.add('ai-assisted');
             }
 
             // 4. Mirror type/*, area/*, wocs, and level 1/2/3 from single linked open issue
@@ -84,16 +87,26 @@ jobs:
             const closing = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)\b/gi;
             const issueNumbers = [...new Set([...visibleBody.matchAll(closing)].map((m) => Number(m[1])))];
 
+            let issueProvidedArea = false;
+            let issueProvidedType = false;
+            let checkedLinkedIssue = false;
+
             if (issueNumbers.length === 1) {
               try {
                 const { data: issue } = await github.rest.issues.get({
                   owner, repo, issue_number: issueNumbers[0],
                 });
                 if (!issue.pull_request && issue.state === 'open') {
+                  checkedLinkedIssue = true;
                   const issueLabels = issue.labels.map((l) => (typeof l === 'string' ? l : l.name));
                   for (const name of issueLabels) {
-                    if (name.startsWith('type/') || name.startsWith('area/')) {
-                      labels.add(name);
+                    if (name.startsWith('type/')) {
+                      desired.add(name);
+                      issueProvidedType = true;
+                    }
+                    if (name.startsWith('area/')) {
+                      desired.add(name);
+                      issueProvidedArea = true;
                     }
                   }
 
@@ -121,8 +134,8 @@ jobs:
                   }
 
                   if (!isMaintainerOrCoi && issueLabels.includes('wocs') && levelLabel && isAssignedToAuthor) {
-                    labels.add('wocs');
-                    labels.add(levelLabel);
+                    desired.add('wocs');
+                    desired.add(levelLabel);
                   } else if (!isMaintainerOrCoi && !isAssignedToAuthor) {
                     const comments = await github.paginate(github.rest.issues.listComments, {
                       owner, repo, issue_number: prNumber, per_page: 100,
@@ -163,21 +176,55 @@ jobs:
               }
             }
 
-            if (labels.size > 0) {
-              await github.rest.issues.addLabels({
-                owner, repo, issue_number: prNumber, labels: [...labels],
-              });
-              if (labels.has('wocs')) {
-                try {
-                  await github.rest.actions.createWorkflowDispatch({
-                    owner,
-                    repo,
-                    workflow_id: 'wocs-guard.yml',
-                    ref: 'main',
-                    inputs: { pull_request: String(prNumber) },
-                  });
-                } catch (err) {
-                  core.info(`Could not dispatch wocs-guard.yml: ${err.message}`);
+            if (!issueProvidedArea) {
+              for (const a of pathAreas) desired.add(a);
+            }
+            if (!issueProvidedType) {
+              for (const t of titleTypes) desired.add(t);
+            }
+
+            // 5. Reconcile labels: remove stale managed labels and add missing desired labels
+            const existing = new Set(
+              (pr.labels || []).map((l) => (typeof l === 'string' ? l : l.name)),
+            );
+            const MANAGED_WOCS = new Set(['wocs', 'level 1', 'level 2', 'level 3']);
+            const toRemove = [];
+            if (existing.has('ai-assisted') && !desired.has('ai-assisted')) {
+              toRemove.push('ai-assisted');
+            }
+            if (checkedLinkedIssue || issueNumbers.length === 0) {
+              for (const name of existing) {
+                if (MANAGED_WOCS.has(name) && !desired.has(name)) {
+                  toRemove.push(name);
                 }
+              }
+            }
+            for (const name of toRemove) {
+              try {
+                await github.rest.issues.removeLabel({ owner, repo, issue_number: prNumber, name });
+              } catch (err) {
+                if (err.status !== 404) core.info(`Could not remove label ${name}: ${err.message}`);
+              }
+            }
+
+            const toAdd = [...desired].filter((name) => !existing.has(name));
+            if (toAdd.length > 0) {
+              await github.rest.issues.addLabels({
+                owner, repo, issue_number: prNumber, labels: toAdd,
+              });
+            }
+
+            // Always dispatch wocs-guard after label reconciliation so it never races label updates.
+            if (toAdd.length > 0 || toRemove.length > 0) {
+              try {
+                await github.rest.actions.createWorkflowDispatch({
+                  owner,
+                  repo,
+                  workflow_id: 'wocs-guard.yml',
+                  ref: 'main',
+                  inputs: { pull_request: String(prNumber) },
+                });
+              } catch (err) {
+                core.info(`Could not dispatch wocs-guard.yml: ${err.message}`);
               }
             }

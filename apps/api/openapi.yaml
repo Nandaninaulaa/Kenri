@@ -6,10 +6,14 @@ info:
   license:
     name: Apache-2.0
     url: https://www.apache.org/licenses/LICENSE-2.0
+servers:
+  - url: http://localhost:8080
+    description: Local development server
 paths:
   /v1/schemes:
     get:
       summary: List schemes in catalog
+      security: []
       parameters:
         - name: jurisdiction
           in: query
@@ -52,6 +56,7 @@ paths:
   /v1/schemes/{id}/versions:
     get:
       summary: List scheme versions and effective dates
+      security: []
       parameters:
         - name: id
           in: path
@@ -85,6 +90,7 @@ paths:
   /healthz:
     get:
       summary: Liveness probe
+      security: []
       responses:
         "200":
           description: Process is up
@@ -98,6 +104,7 @@ paths:
   /readyz:
     get:
       summary: Readiness probe (catalog load state)
+      security: []
       responses:
         "200":
           description: Catalog loaded and ready
@@ -121,6 +128,7 @@ paths:
   /metrics:
     get:
       summary: Payload-free Prometheus metrics
+      security: []
       responses:
         "200":
           description: Prometheus text exposition
@@ -131,6 +139,7 @@ paths:
   /v1/evaluate:
     post:
       summary: Evaluate eligibility for a single scheme
+      security: []
       description: Stateless evaluation without request-body logging.
       requestBody:
         required: false
@@ -151,6 +160,8 @@ paths:
                     $ref: "#/components/schemas/Decision"
         "400":
           $ref: "#/components/responses/ErrorResponse"
+        "415":
+          $ref: "#/components/responses/ErrorResponse"
         "422":
           $ref: "#/components/responses/ErrorResponse"
         "429":
@@ -158,6 +169,7 @@ paths:
   /v1/screen:
     post:
       summary: Screen a profile across eligibility schemes
+      security: []
       description: >
         Screens against the server-side rulepack catalog by default.
         A jurisdiction may restrict the search.
@@ -184,6 +196,8 @@ paths:
                       $ref: "#/components/schemas/Decision"
         "400":
           $ref: "#/components/responses/ErrorResponse"
+        "415":
+          $ref: "#/components/responses/ErrorResponse"
         "422":
           $ref: "#/components/responses/ErrorResponse"
         "429":
@@ -193,28 +207,46 @@ paths:
   /v1/packets:
     post:
       summary: Generate a consent-scoped application packet
+      security: []
       description: >
-        Packet generation is currently unavailable.
-        The endpoint validates the request and explicit consent,
-        then returns HTTP 501 until document generation is implemented.
+        Validates explicit consent and request fields, then forwards packet
+        rendering to the internal packet worker service and returns the
+        rendered packet envelope.
       requestBody:
-        required: false
+        required: true
         content:
           application/json:
             schema:
               $ref: "#/components/schemas/PacketRequest"
       responses:
         "200":
-          description: >
-            Reserved success response for future packet bundle generation.
-            Not currently returned by the implementation.
+          description: Rendered application packet
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      scheme_id: { type: string }
+                      version: { type: string }
+                      template: { type: string }
+                      fields: { type: object, additionalProperties: true }
         "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
           $ref: "#/components/responses/ErrorResponse"
         "422":
           $ref: "#/components/responses/ErrorResponse"
         "429":
           $ref: "#/components/responses/RateLimitedResponse"
-        "501":
+        "502":
+          $ref: "#/components/responses/ErrorResponse"
+        "503":
+          $ref: "#/components/responses/ErrorResponse"
+        "504":
           $ref: "#/components/responses/ErrorResponse"
 components:
   schemas:

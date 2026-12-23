@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/SynthReaper/Kenri/packages/engine"
 	"github.com/SynthReaper/Kenri/packages/engine/rpfile"
 )
 
@@ -26,18 +25,15 @@ func main() {
 		fmt.Fprintf(os.Stderr, "load new: %v\n", err)
 		os.Exit(1)
 	}
-	gained, lost := 0, 0
-	for _, tc := range newDoc.Tests {
-		dOld, _ := engine.Evaluate(&oldDoc.Rulepack, tc.Given, tc.AsOf, engine.Options{})
-		dNew, _ := engine.Evaluate(&newDoc.Rulepack, tc.Given, tc.AsOf, engine.Options{})
-		if dOld.Outcome != dNew.Outcome {
-			fmt.Printf("CHANGED [%s]: %s -> %s\n", tc.Name, dOld.Outcome, dNew.Outcome)
-			if dNew.Outcome == engine.OutcomeEligible {
-				gained++
-			} else if dOld.Outcome == engine.OutcomeEligible {
-				lost++
-			}
-		}
+	report, err := diffDocuments(oldDoc, newDoc)
+	for _, line := range report.Lines {
+		fmt.Println(line)
 	}
-	fmt.Printf("rulepack-diff summary: +%d gained, -%d lost\n", gained, lost)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "rulepack-diff: %v\n", err)
+		os.Exit(1)
+	}
+	fmt.Printf("rulepack-diff summary: +%d gained, -%d lost, %d changed, %d tests added, %d removed, %d renamed\n",
+		report.Gained, report.Lost, report.Changed,
+		report.AddedTests, report.RemovedTests, report.RenamedTests)
 }

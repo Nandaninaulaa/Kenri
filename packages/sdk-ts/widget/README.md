@@ -62,7 +62,7 @@ Provide valid rulepack and question objects from your published program configur
 | bool | Radio buttons | Boolean |
 | int | Number input | Integer |
 | date | Date input | ISO date string |
-| money | Number input | Integer in rulepack-defined units |
+| money | Number input | Integer minor units (when `currency` is set: 0, 2, or 3 decimal places per ISO 4217; exact string scaling with no floating-point error) or whole units when `currency` is omitted |
 
 Unanswered inputs are omitted so the eligibility engine can identify missing information.
 
@@ -90,9 +90,41 @@ Always preserve the actual published deadline. Do not invent a future deadline t
 
 ## Content Security Policy
 
-Self-host the widget assets and permit the required same-origin scripts, styles, asset requests and WebAssembly compilation.
+Self-host the widget assets and use the minimum permissions required:
 
-The widget does not require unrestricted JavaScript evaluation.
+```http
+Content-Security-Policy:
+  default-src 'self';
+  script-src 'self' 'wasm-unsafe-eval';
+  style-src 'self' 'unsafe-inline';
+  connect-src 'self';
+  img-src 'self' data:;
+  base-uri 'none';
+  form-action 'none';
+```
+
+- `script-src 'self' 'wasm-unsafe-eval'` permits loading the ES module widget and compiling `kenri.wasm` without granting unrestricted `'unsafe-eval'`.
+- `connect-src 'self'` allows fetching the self-hosted `kenri.wasm` binary (and optional rulepack JSON) from the same origin only.
+- `style-src 'self' 'unsafe-inline'` allows the widget's scoped Shadow DOM `<style>` block.
+- Shadow DOM isolates widget styles from the host page; it is not a security boundary against scripts running on the host page itself.
+
+## Programmatic Local SDK (`KenriLocalClient`)
+
+`packages/sdk-ts` exports `KenriLocalClient` with the same `evaluate` and `screen` contract as the HTTP `KenriClient`, backed by the local `kenri.wasm` engine with zero HTTP API calls:
+
+```javascript
+import { KenriLocalClient } from "./packages/sdk-ts/index.mjs";
+
+const client = new KenriLocalClient();
+
+const single = await client.evaluate(rulepack, answers, "2026-12-20");
+// { data: { outcome, criteria, missing_inputs, ... } }
+
+const batch = await client.screen([rulepackA, rulepackB], answers, "2026-12-20");
+// { data: [decisionA, decisionB] }
+```
+
+Concurrent calls share a single WASM initialization promise. If initialization fails, the promise is cleared so subsequent calls can retry.
 
 ## Testing
 

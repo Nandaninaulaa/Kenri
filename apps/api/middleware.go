@@ -307,7 +307,7 @@ func WrapWithMiddlewareOptions(
 				}
 			}()
 
-			if rl != nil {
+			if rl != nil && !isRateLimitExempt(r.URL.Path) {
 				allowed, remaining, reset := rl.AllowWithInfo(clientIPForRequest(r, trusted))
 				recorder.Header().Set("X-RateLimit-Limit", strconv.Itoa(rl.limit))
 				recorder.Header().Set("X-RateLimit-Remaining", strconv.Itoa(remaining))
@@ -382,6 +382,15 @@ func (sr *statusRecorder) Write(data []byte) (int, error) {
 func (sr *statusRecorder) Unwrap() http.ResponseWriter {
 	return sr.ResponseWriter
 }
+func isRateLimitExempt(path string) bool {
+	switch path {
+	case "/healthz", "/readyz", "/metrics":
+		return true
+	default:
+		return false
+	}
+}
+
 func logRoute(r *http.Request) string {
 	switch r.Pattern {
 	case "GET /v1/schemes":

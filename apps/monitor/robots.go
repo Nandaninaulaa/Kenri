@@ -6,7 +6,14 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"time"
 )
+
+type robotsEntry struct {
+	body      string
+	allowAll  bool // robots.txt was 404: everything allowed
+	fetchedAt time.Time
+}
 
 // IsAllowedByRobots checks whether a path is allowed by robots.txt rules.
 func IsAllowedByRobots(robotsTxt, path string) bool {
@@ -32,6 +39,28 @@ func (f *Fetcher) CheckRobots(ctx context.Context, rawURL string) (bool, error) 
 		return false, fmt.Errorf("fetcher has no HTTP client")
 	}
 
+	path := u.EscapedPath()
+	if path == "" {
+		path = "/"
+	}
+	if u.RawQuery != "" {
+		path += "?" + u.RawQuery
+	}
+	origin := u.Scheme + "://" + u.Host
+	ttl := f.RobotsTTL
+	if ttl <= 0 {
+		ttl = time.Hour
+	}
+	f.mu.Lock()
+	entry, hit := f.robots[origin]
+	f.mu.Unlock()
+	if hit && time.Since(entry.fetchedAt) < ttl {
+		if entry.allowAll {
+			return true, nil
+		}
+		return IsAllowedByRobots(entry.body, path), nil
+	}
+
 	robotsURL := &url.URL{
 		Scheme: u.Scheme,
 		Host:   u.Host,
@@ -50,6 +79,7 @@ func (f *Fetcher) CheckRobots(ctx context.Context, rawURL string) (bool, error) 
 	defer resp.Body.Close()
 
 	if resp.StatusCode == http.StatusNotFound {
+		f.storeRobots(origin, robotsEntry{allowAll: true, fetchedAt: time.Now()})
 		return true, nil
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -64,12 +94,15 @@ func (f *Fetcher) CheckRobots(ctx context.Context, rawURL string) (bool, error) 
 		return false, fmt.Errorf("robots.txt exceeds %d bytes", MaxResponseBytes)
 	}
 
-	path := u.EscapedPath()
-	if path == "" {
-		path = "/"
-	}
-	if u.RawQuery != "" {
-		path += "?" + u.RawQuery
-	}
+	f.storeRobots(origin, robotsEntry{body: string(body), fetchedAt: time.Now()})
 	return IsAllowedByRobots(string(body), path), nil
+}
+
+func (f *Fetcher) storeRobots(origin string, entry robotsEntry) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.robots == nil {
+		f.robots = map[string]robotsEntry{}
+	}
+	f.robots[origin] = entry
 }

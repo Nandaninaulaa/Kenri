@@ -171,13 +171,90 @@ export function isValidDate(value) {
     parsed.toISOString().slice(0, 10) === value
   );
 }
+const ZERO_DECIMAL_CURRENCIES = new Set([
+  "BIF", "CLP", "DJF", "GNF", "ISK", "JPY", "KMF", "KRW",
+  "PYG", "RWF", "UGX", "VND", "VUV", "XAF", "XOF", "XPF",
+]);
+
+const THREE_DECIMAL_CURRENCIES = new Set([
+  "BHD", "IQD", "JOD", "KWD", "LYD", "OMR", "TND",
+]);
+
+export function getCurrencyDecimals(currency) {
+  if (typeof currency !== "string") {
+    return null;
+  }
+  const code = currency.trim().toUpperCase();
+  if (!code) {
+    return null;
+  }
+  if (ZERO_DECIMAL_CURRENCIES.has(code)) {
+    return 0;
+  }
+  if (THREE_DECIMAL_CURRENCIES.has(code)) {
+    return 3;
+  }
+  return 2;
+}
+
+export function parseMoneyToMinorUnits(value, currency) {
+  if (typeof value !== "string") {
+    throw new Error("Please enter a valid monetary amount.");
+  }
+  const trimmed = value.trim();
+  if (!/^-?\d+(?:\.\d+)?$/.test(trimmed)) {
+    throw new Error("Please enter a valid whole number.");
+  }
+
+  const decimals = getCurrencyDecimals(currency);
+  const negative = trimmed.startsWith("-");
+  const unsigned = negative ? trimmed.slice(1) : trimmed;
+  const [whole, frac = ""] = unsigned.split(".");
+
+  // Without an explicit currency, keep strict whole-number semantics.
+  if (decimals === null || decimals === 0) {
+    if (frac.length > 0) {
+      throw new Error("Please enter a valid whole number.");
+    }
+    const number = Number(trimmed);
+    if (!Number.isSafeInteger(number)) {
+      throw new Error("Please enter a valid whole number.");
+    }
+    return number === 0 ? 0 : number;
+  }
+
+  if (frac.length > decimals) {
+    throw new Error(
+      `Please enter at most ${decimals} decimal places for ${currency.trim().toUpperCase()}.`,
+    );
+  }
+
+  const scaledDigits = `${whole}${frac.padEnd(decimals, "0")}`;
+  const scaled = Number(negative ? `-${scaledDigits}` : scaledDigits);
+  if (!Number.isSafeInteger(scaled)) {
+    throw new Error("Please enter a valid whole number.");
+  }
+  return scaled === 0 ? 0 : scaled;
+}
+
+export function normalizeDateInput(value) {
+  if (typeof value !== "string") {
+    throw new Error("Please enter a valid date.");
+  }
+  const trimmed = value.trim();
+  if (!isValidDate(trimmed)) {
+    throw new Error("Please enter a valid date.");
+  }
+  return trimmed;
+}
+
 export function collectAnswers(config, formData) {
   const answers = Object.create(null);
 
   for (const input of config.rulepack_spec.inputs) {
     const value = formData.get(input.id);
 
-    if (typeof value !== "string" || value === "") {
+    if (typeof value !== "string" || value.trim() === "") {
       continue;
     }
 
@@ -194,18 +271,17 @@ export function collectAnswers(config, formData) {
 
     // Date inputs
     if (input.type === "date") {
-      if (!isValidDate(value)) {
-        throw new Error("Please enter a valid date.");
-      }
-
-      answers[input.id] = value;
+      answers[input.id] = normalizeDateInput(value);
       continue;
     }
 
     // Integer and monetary inputs
     if (input.type === "int" || input.type === "money") {
-      const number = Number(value);
       const question = config.questions_spec[input.id];
+      const number =
+        input.type === "money"
+          ? parseMoneyToMinorUnits(value, input.currency)
+          : Number(value);
 
       if (!Number.isSafeInteger(number)) {
         throw new Error(

@@ -6,6 +6,7 @@ Significant user-facing changes belong here. Release entries should use the rele
 
 ### Fixed
 
+- Bundle signing now binds the ECDSA P-256 signature to canonical `entries`, `rulepacks`, `kid`, and `public_key_pem`, rejects non-P-256 verification keys, and allows distinct rulepack `(id, version)` pairs (#299).
 - Python SDK: `KenriApiError` keeps the `details` field, and a non-JSON error body (a proxy or gateway
   page) becomes a `KenriApiError` with the HTTP status instead of a `JSONDecodeError` (#200).
 - TypeScript SDK: caller-supplied `options.headers` no longer discard the default

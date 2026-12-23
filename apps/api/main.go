@@ -1,12 +1,17 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
+	"mime"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -20,7 +25,28 @@ import (
 	"github.com/SynthReaper/Kenri/packages/engine/rpfile"
 )
 
-const maxBodyBytes = 1 << 20 // 1 MB
+const (
+	maxBodyBytes            = 1 << 20 // 1 MB
+	defaultWorkerTimeout    = 5 * time.Second
+	workerAuthEnvVar        = "WORKER_PACKET_AUTH_TOKEN"
+	workerURLEnvVar         = "PACKET_WORKER_URL"
+	workerTimeoutEnvVar     = "PACKET_WORKER_TIMEOUT"
+)
+
+// PacketWorkerConfig configures forwarding from POST /v1/packets to worker-packet.
+type PacketWorkerConfig struct {
+	URL        string
+	AuthToken  string
+	Timeout    time.Duration
+	HTTPClient *http.Client
+}
+
+// APIConfig groups optional dependencies for NewMuxWithConfig.
+type APIConfig struct {
+	CatalogRoot string
+	Metrics     *Metrics
+	Worker      PacketWorkerConfig
+}
 
 type SchemeEntry struct {
 	ID           string   `json:"id"`
@@ -31,9 +57,10 @@ type SchemeEntry struct {
 }
 
 type evaluateRequest struct {
-	Rulepack *engine.Rulepack `json:"rulepack"`
-	Inputs   engine.Inputs    `json:"inputs"`
-	AsOf     string           `json:"as_of"`
+	Rulepack     *engine.Rulepack `json:"rulepack"`
+	Inputs       engine.Inputs    `json:"inputs"`
+	AsOf         string           `json:"as_of"`
+	IncludeHints *bool            `json:"include_hints,omitempty"`
 }
 
 type screenRequest struct {
@@ -41,6 +68,7 @@ type screenRequest struct {
 	Rulepacks    []engine.Rulepack `json:"rulepacks,omitempty"`
 	Inputs       engine.Inputs     `json:"inputs"`
 	AsOf         string            `json:"as_of"`
+	IncludeHints *bool             `json:"include_hints,omitempty"`
 }
 type packetRequest struct {
 	SchemeID string        `json:"scheme_id"`
@@ -52,8 +80,21 @@ type packetRequest struct {
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(payload)
+}
+
+func isJSONContentType(header string) bool {
+	if header == "" {
+		return false
+	}
+	mediaType, _, err := mime.ParseMediaType(header)
+	if err != nil {
+		return false
+	}
+	return mediaType == "application/json"
 }
 
 func writeError(w http.ResponseWriter, status int, code, message string) {
@@ -65,30 +106,29 @@ func writeError(w http.ResponseWriter, status int, code, message string) {
 	})
 }
 
-// loadCatalog builds the scheme catalog from the rulepacks under root via
-// rpfile.Load, enriched with categories from each sibling scheme.yaml via
-// rpfile.LoadScheme. A broken or empty catalog is an error: there is no
-// silent fallback to invented entries.
-func loadCatalog(root string) ([]SchemeEntry, error) {
+// loadCatalogAndIndex loads every rulepack under root once and produces both
+// the public SchemeEntry catalog and the read-only screening index.
+func loadCatalogAndIndex(root string) ([]SchemeEntry, *engine.SchemeIndex, error) {
 	files, err := rpfile.FindRulepacks(root)
 	if err != nil {
-		return nil, fmt.Errorf("find catalog rulepacks: %w", err)
+		return nil, nil, fmt.Errorf("find catalog rulepacks: %w", err)
 	}
 	if len(files) == 0 {
-		return nil, fmt.Errorf("no rulepacks found in catalog %q", root)
+		return nil, nil, fmt.Errorf("no rulepacks found in catalog %q", root)
 	}
 	sort.Strings(files)
 
 	byID := map[string]*SchemeEntry{}
 	var order []string
+	rulepacks := make([]*engine.Rulepack, 0, len(files))
 	for _, path := range files {
 		doc, err := rpfile.Load(path)
 		if err != nil {
-			return nil, fmt.Errorf("load catalog rulepack %s: %w", path, err)
+			return nil, nil, fmt.Errorf("load catalog rulepack %s: %w", path, err)
 		}
 		rp := doc.Rulepack
 		if rp.ID == "" {
-			return nil, fmt.Errorf("catalog rulepack %s missing id", path)
+			return nil, nil, fmt.Errorf("catalog rulepack %s missing id", path)
 		}
 		entry, ok := byID[rp.ID]
 		if !ok {
@@ -108,6 +148,8 @@ func loadCatalog(root string) ([]SchemeEntry, error) {
 		if rp.Version != "" {
 			entry.Versions = append(entry.Versions, rp.Version)
 		}
+		rpCopy := rp
+		rulepacks = append(rulepacks, &rpCopy)
 	}
 
 	out := make([]SchemeEntry, 0, len(order))
@@ -123,50 +165,45 @@ func loadCatalog(root string) ([]SchemeEntry, error) {
 		out = append(out, *entry)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
-	return out, nil
+	return out, engine.BuildSchemeIndex(rulepacks), nil
 }
 
-// loadSchemeIndex loads the repository rulepacks
-// once and builds a read-only screening index.
+// loadCatalog builds the scheme catalog from the rulepacks under root.
+func loadCatalog(root string) ([]SchemeEntry, error) {
+	catalog, _, err := loadCatalogAndIndex(root)
+	return catalog, err
+}
+
+// loadSchemeIndex loads the repository rulepacks once and builds a screening index.
 func loadSchemeIndex(root string) (*engine.SchemeIndex, error) {
-	files, err := rpfile.FindRulepacks(root)
+	_, idx, err := loadCatalogAndIndex(root)
+	return idx, err
+}
 
-	if err != nil {
-		return nil, fmt.Errorf(
-			"find catalog rulepacks: %w", err,
-		)
-	}
-
-	if len(files) == 0 {
-		return nil, fmt.Errorf(
-			"no rulepacks found in catalog",
-		)
-	}
-
-	sort.Strings(files)
-
-	rulepacks := make(
-		[]*engine.Rulepack,
-		0,
-		len(files),
-	)
-
-	for _, path := range files {
-		doc, err := rpfile.Load(path)
-
-		if err != nil {
-			return nil, fmt.Errorf(
-				"load catalog rulepack: %w", err,
-			)
+func workerConfigFromEnv() PacketWorkerConfig {
+	timeout := defaultWorkerTimeout
+	if raw := strings.TrimSpace(os.Getenv(workerTimeoutEnvVar)); raw != "" {
+		if parsed, err := time.ParseDuration(raw); err == nil && parsed > 0 {
+			timeout = parsed
 		}
-
-		rulepacks = append(
-			rulepacks,
-			&doc.Rulepack,
-		)
 	}
+	return PacketWorkerConfig{
+		URL:       strings.TrimRight(strings.TrimSpace(os.Getenv(workerURLEnvVar)), "/"),
+		AuthToken: strings.TrimSpace(os.Getenv(workerAuthEnvVar)),
+		Timeout:   timeout,
+	}
+}
 
-	return engine.BuildSchemeIndex(rulepacks), nil
+func validWorkerRenderURL(base string) (string, bool) {
+	trimmed := strings.TrimRight(strings.TrimSpace(base), "/")
+	if trimmed == "" {
+		return "", false
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+		return "", false
+	}
+	return trimmed + "/v1/render", true
 }
 
 // NewMux returns the stateless Tier 1 HTTP handler (zero request-body logging).
@@ -184,9 +221,41 @@ func NewMuxWithMetrics(metrics *Metrics, catalogRoot ...string) http.Handler {
 	if len(catalogRoot) > 0 && catalogRoot[0] != "" {
 		root = catalogRoot[0]
 	}
-	catalog, catalogErr := loadCatalog(root)
+	return NewMuxWithConfig(APIConfig{
+		CatalogRoot: root,
+		Metrics:     metrics,
+		Worker:      workerConfigFromEnv(),
+	})
+}
 
-	schemeIndex, indexErr := loadSchemeIndex(root)
+// NewMuxWithConfig builds the API handler with single-pass rulepack loading and
+// injectable packet-worker configuration.
+func NewMuxWithConfig(cfg APIConfig) http.Handler {
+	root := cfg.CatalogRoot
+	if root == "" {
+		root = os.Getenv("KENRI_CATALOG_ROOT")
+		if root == "" {
+			root = "../../rulepacks"
+		}
+	}
+	metrics := cfg.Metrics
+	if metrics == nil {
+		metrics = &Metrics{}
+	}
+	catalog, schemeIndex, loadErr := loadCatalogAndIndex(root)
+	catalogErr := loadErr
+	indexErr := loadErr
+
+	workerURL, workerConfigured := validWorkerRenderURL(cfg.Worker.URL)
+	workerToken := strings.TrimSpace(cfg.Worker.AuthToken)
+	workerTimeout := cfg.Worker.Timeout
+	if workerTimeout <= 0 {
+		workerTimeout = defaultWorkerTimeout
+	}
+	workerClient := cfg.Worker.HTTPClient
+	if workerClient == nil {
+		workerClient = &http.Client{Timeout: workerTimeout}
+	}
 
 	mux := http.NewServeMux()
 
@@ -307,6 +376,10 @@ func NewMuxWithMetrics(metrics *Metrics, catalogRoot ...string) http.Handler {
 	})
 
 	mux.HandleFunc("POST /v1/evaluate", func(w http.ResponseWriter, r *http.Request) {
+		if !isJSONContentType(r.Header.Get("Content-Type")) {
+			writeError(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "Content-Type must be application/json")
+			return
+		}
 		r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
 		var req evaluateRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -317,7 +390,11 @@ func NewMuxWithMetrics(metrics *Metrics, catalogRoot ...string) http.Handler {
 			writeError(w, http.StatusUnprocessableEntity, "missing_rulepack", "rulepack is required")
 			return
 		}
-		dec, err := engine.Evaluate(req.Rulepack, req.Inputs, req.AsOf, engine.Options{IncludeHints: true})
+		includeHints := true
+		if req.IncludeHints != nil {
+			includeHints = *req.IncludeHints
+		}
+		dec, err := engine.Evaluate(req.Rulepack, req.Inputs, req.AsOf, engine.Options{IncludeHints: includeHints})
 		if err != nil {
 			writeError(w, http.StatusUnprocessableEntity, "evaluation_error", err.Error())
 			return
@@ -328,6 +405,10 @@ func NewMuxWithMetrics(metrics *Metrics, catalogRoot ...string) http.Handler {
 	mux.HandleFunc(
 		"POST /v1/screen",
 		func(w http.ResponseWriter, r *http.Request) {
+			if !isJSONContentType(r.Header.Get("Content-Type")) {
+				writeError(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "Content-Type must be application/json")
+				return
+			}
 			r.Body = http.MaxBytesReader(
 				w,
 				r.Body,
@@ -363,8 +444,12 @@ func NewMuxWithMetrics(metrics *Metrics, catalogRoot ...string) http.Handler {
 				strings.TrimSpace(req.Jurisdiction),
 			)
 
+			includeHints := true
+			if req.IncludeHints != nil {
+				includeHints = *req.IncludeHints
+			}
 			options := engine.Options{
-				IncludeHints: true,
+				IncludeHints: includeHints,
 			}
 
 			var decisions []engine.Decision
@@ -504,12 +589,83 @@ func NewMuxWithMetrics(metrics *Metrics, catalogRoot ...string) http.Handler {
 			return
 		}
 
-		writeError(
-			w,
-			http.StatusNotImplemented,
-			"packet_generation_unavailable",
-			"application packet generation is not yet available",
-		)
+		if !workerConfigured || workerToken == "" {
+			writeError(
+				w,
+				http.StatusServiceUnavailable,
+				"packet_service_unavailable",
+				"packet generation service is unavailable",
+			)
+			return
+		}
+
+		inputs := req.Inputs
+		if inputs == nil {
+			inputs = engine.Inputs{}
+		}
+		upstreamPayload, err := json.Marshal(map[string]any{
+			"template": strings.TrimSpace(req.SchemeID) + ".json",
+			"data":     inputs,
+		})
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "packet_render_failed", "unable to prepare packet request")
+			return
+		}
+
+		reqCtx, cancel := context.WithTimeout(r.Context(), workerTimeout)
+		defer cancel()
+
+		upReq, err := http.NewRequestWithContext(reqCtx, http.MethodPost, workerURL, bytes.NewReader(upstreamPayload))
+		if err != nil {
+			writeError(w, http.StatusServiceUnavailable, "packet_service_unavailable", "packet generation service is unavailable")
+			return
+		}
+		upReq.Header.Set("Content-Type", "application/json")
+		upReq.Header.Set("Authorization", "Bearer "+workerToken)
+
+		upResp, err := workerClient.Do(upReq)
+		if err != nil {
+			if errors.Is(err, context.DeadlineExceeded) || errors.Is(reqCtx.Err(), context.DeadlineExceeded) {
+				writeError(w, http.StatusGatewayTimeout, "packet_timeout", "packet generation timed out")
+				return
+			}
+			writeError(w, http.StatusBadGateway, "packet_worker_error", "packet generation service failed")
+			return
+		}
+		defer upResp.Body.Close()
+
+		rawBody, err := io.ReadAll(io.LimitReader(upResp.Body, maxBodyBytes+1))
+		if err != nil || len(rawBody) > maxBodyBytes {
+			writeError(w, http.StatusBadGateway, "packet_worker_error", "invalid response from packet service")
+			return
+		}
+
+		if upResp.StatusCode != http.StatusOK {
+			switch upResp.StatusCode {
+			case http.StatusNotFound:
+				writeError(w, http.StatusNotFound, "template_not_found", "packet template not found")
+			case http.StatusUnprocessableEntity:
+				writeError(w, http.StatusUnprocessableEntity, "missing_required_field", "required packet field is missing")
+			case http.StatusUnauthorized, http.StatusForbidden:
+				writeError(w, http.StatusBadGateway, "packet_worker_error", "packet generation service unavailable")
+			default:
+				writeError(w, http.StatusBadGateway, "packet_worker_error", "packet generation failed")
+			}
+			return
+		}
+
+		if !isJSONContentType(upResp.Header.Get("Content-Type")) {
+			writeError(w, http.StatusBadGateway, "packet_worker_error", "invalid response from packet service")
+			return
+		}
+
+		var rendered map[string]any
+		if err := json.Unmarshal(rawBody, &rendered); err != nil {
+			writeError(w, http.StatusBadGateway, "packet_worker_error", "invalid response from packet service")
+			return
+		}
+
+		writeJSON(w, http.StatusOK, map[string]any{"data": rendered})
 	})
 	return mux
 }

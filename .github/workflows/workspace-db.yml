@@ -35,3 +35,14 @@ jobs:
           psql -X -v ON_ERROR_STOP=1 -f supabase/tests/workspace.sql
           psql -X -v ON_ERROR_STOP=1 -f supabase/tests/workspace.sql
           psql -X -v ON_ERROR_STOP=1 -f supabase/tests/directory-search.sql
+      - name: Workspace legacy-data migration upgrade
+        run: |
+          psql -X -v ON_ERROR_STOP=1 -d postgres -c "create database kenri_upgrade"
+          psql -X -v ON_ERROR_STOP=1 -d kenri_upgrade -f supabase/tests/auth-fixture.sql
+          for file in supabase/migrations/*.sql; do
+            if [ "$file" = "supabase/migrations/20261221000000_workspace_hardening.sql" ]; then
+              psql -X -v ON_ERROR_STOP=1 -d kenri_upgrade -f supabase/tests/workspace-legacy-fixture.sql
+            fi
+            psql -X --single-transaction -v ON_ERROR_STOP=1 -d kenri_upgrade -f "$file"
+          done
+          psql -X -v ON_ERROR_STOP=1 -d kenri_upgrade -f supabase/tests/workspace-legacy-upgrade.sql

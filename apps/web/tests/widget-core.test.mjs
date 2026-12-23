@@ -5,10 +5,13 @@ import {
   validateConfig,
   collectAnswers,
   evaluateLocal,
+  getCurrencyDecimals,
   getReviewDeadline,
   isExpired,
   localDate,
   isValidDate,
+  normalizeDateInput,
+  parseMoneyToMinorUnits,
 } from "../../../packages/sdk-ts/widget/checker-core.mjs";
 
 function fixture() {
@@ -603,4 +606,65 @@ test("widget does not evaluate without a review deadline", () => {
       ),
     /Missing review deadline/,
   );
+});
+
+test("currency precision scales 2-decimal, 0-decimal, and 3-decimal amounts without float error", () => {
+  assert.equal(getCurrencyDecimals("USD"), 2);
+  assert.equal(getCurrencyDecimals("jpy"), 0);
+  assert.equal(getCurrencyDecimals("KWD"), 3);
+  assert.equal(getCurrencyDecimals(undefined), null);
+
+  assert.equal(parseMoneyToMinorUnits("19.99", "USD"), 1999);
+  assert.equal(parseMoneyToMinorUnits("100.5", "GBP"), 10050);
+  assert.equal(parseMoneyToMinorUnits("250", "EUR"), 25000);
+  assert.equal(parseMoneyToMinorUnits("1500", "JPY"), 1500);
+  assert.equal(parseMoneyToMinorUnits("12.345", "KWD"), 12345);
+  assert.equal(parseMoneyToMinorUnits("0.00", "USD"), 0);
+
+  assert.throws(() => parseMoneyToMinorUnits("19.999", "USD"), /at most 2 decimal places/);
+  assert.throws(() => parseMoneyToMinorUnits("100.5", "JPY"), /valid whole number/);
+  assert.throws(() => parseMoneyToMinorUnits("12.3456", "KWD"), /at most 3 decimal places/);
+  assert.throws(() => parseMoneyToMinorUnits("1e5", "USD"), /valid whole number/);
+  assert.throws(() => parseMoneyToMinorUnits("1,000", "USD"), /valid whole number/);
+});
+
+test("collectAnswers scales currency money inputs and trims valid ISO dates", () => {
+  const config = {
+    rulepack_spec: {
+      id: "example.currency-date",
+      status: "reviewed",
+      review_by: "2099-12-31",
+      inputs: [
+        { id: "usd_income", type: "money", currency: "USD" },
+        { id: "jpy_income", type: "money", currency: "JPY" },
+        { id: "kwd_income", type: "money", currency: "KWD" },
+        { id: "dob", type: "date" },
+      ],
+    },
+    questions_spec: {
+      usd_income: { label: "USD income", min: 0 },
+      jpy_income: { label: "JPY income", min: 0 },
+      kwd_income: { label: "KWD income", min: 0 },
+      dob: { label: "Date of birth" },
+    },
+  };
+
+  const form = new FormData();
+  form.set("usd_income", "19.99");
+  form.set("jpy_income", "5000");
+  form.set("kwd_income", "3.25");
+  form.set("dob", " 2000-02-29 ");
+
+  const answers = collectAnswers(config, form);
+  assert.deepEqual(
+    { ...answers },
+    {
+      usd_income: 1999,
+      jpy_income: 5000,
+      kwd_income: 3250,
+      dob: "2000-02-29",
+    },
+  );
+  assert.equal(normalizeDateInput(" 2026-01-01 "), "2026-01-01");
+  assert.throws(() => normalizeDateInput("2026-02-30"), /valid date/);
 });

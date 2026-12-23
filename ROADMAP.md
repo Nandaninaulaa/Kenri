@@ -58,6 +58,22 @@ This roadmap reflects the current state of the repository and aligns with our ac
 - **Offline PWA & signed bundles:** Replace the service worker stub with offline-first WASM/catalog caching, installable `manifest.webmanifest`, and WebCrypto SHA-256 + ECDSA P-256 bundle verification.
 - **Packet & SDK hardening:** Harden `packages/packet` (RFC 5545 ICS folding/CRLF safety, printable packets) and `packages/sdk-py` / `packages/sdk-ts` test & error-handling coverage.
 
+### M7: Next-Gen Trust, Proof & Citizen Experience
+*Goal: Deliver graphical QR receipts, passkey-backed local vaults, encrypted caseworker sharing, temporal/cliff-effect modeling, and RTL locales.*
+
+- **QR & URL-fragment receipts:** Local SVG/canvas QR generation, camera/file scanning, compact encoding, and `#receipt=` fragment handoff with zero server logging.
+- **Passkey vault & encrypted sharing:** WebAuthn PRF dual-slot DEK wrapping with AES-GCM AAD, per-program vault deletion, and ephemeral-static ECDH forward-secret caseworker handoff.
+- **Packets, reminders & accessibility:** Downloadable printable HTML packets (CSP-protected), RFC 5545 `.ics` renewal reminders with `VALARM`, plain-language read-aloud (`speechSynthesis`), and first RTL locales (`ar`, `ur`) with full panel/workspace i18n.
+- **Temporal & cliff-effect simulation:** `ParameterValue.To` sunset dates, `Simulate(rp, in, from, to, step)`, `Decimal` + 2-variable counterfactual search, and cliff curves in the What-If explorer.
+
+### M8: Production Hardening, Supply Chain & Federation
+*Goal: Close integration, signing, monitoring, fuzzing, and contract gaps across backend services and CI/CD.*
+
+- **API ↔ worker-packet integration:** Graceful shutdown, internal auth, `/readyz`/`/metrics`, and template caching in `apps/worker-packet`, wired to `apps/api` `POST /v1/packets` with `no-store` / `nosniff` headers.
+- **Signing & provenance:** Persistent `-key` / `kid` signing in `tools/bundle`, deterministic manifest ordering, path-traversal checks, and SHA-256 checksums/SBOM in `release.yml`.
+- **Stateful monitoring & SSRF safety:** CGNAT (`100.64.0.0/10`) SSRF blocking, bounded caches, deduplicated issue alerts in `monitor-freshness.yml`, and freshness badges in `apps/web`.
+- **Engine safety, CI contracts & SDK parity:** Checked `int64` arithmetic, `Decimal` `sum()`, expanded fuzz targets, SHA-pinned workflows, OpenAPI validation, `KenriLocalClient` error throwing, `wasm-loader.mjs` SRI checks, and Python SDK parity.
+
 ## Expansion Divisions
 
 - **Signed, Answer-Free Eligibility Receipts:** Generate ES256-signed receipts (`{ scheme_id, version, rulepack_digest, decision_digest, outcome, as_of }`) containing zero personal answers so caseworkers and partner portals can verify pre-screens offline or via QR code.

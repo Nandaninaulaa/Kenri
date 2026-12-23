@@ -159,6 +159,8 @@ func TestRunCLITextReportWriteFailureReturns1(t *testing.T) {
 func TestExtractSourceURLsFromRulepack(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "rulepack.yaml")
 	data := `schema_version: 1
+id: test.pack
+review_due: 2026-12-20
 sources:
   - id: notif
     title: "Official guidelines"
@@ -176,10 +178,11 @@ source: not-a-url
 	if err != nil {
 		t.Fatal(err)
 	}
+	// official_url lives in scheme.yaml, not a rulepack; rpfile.Load
+	// sources are the canonical official URLs.
 	want := []string{
 		"https://example.org/eligibility#guidance",
 		"https://example.org/other#fragment",
-		"https://example.org/official",
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("extractSourceURLsFromRulepack() = %#v, want %#v", got, want)
@@ -188,8 +191,10 @@ source: not-a-url
 
 func TestExtractSourceURLsPreservesFragmentAndStripsWhitespaceComment(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "rulepack.yaml")
-	data := `sources:
-  - url: https://example.org/page#section
+	data := `schema_version: 1
+id: test.pack
+sources:
+  - url: "https://example.org/page#section"
   - url: https://example.org/page # note
 `
 	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
@@ -211,7 +216,9 @@ func TestExtractSourceURLsPreservesFragmentAndStripsWhitespaceComment(t *testing
 
 func TestExtractSourceURLsFromRulepackListItem(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "rulepack.yaml")
-	data := `sources:
+	data := `schema_version: 1
+id: test.pack
+sources:
   - url: https://example.org/list-item
 `
 	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
@@ -244,5 +251,31 @@ func TestRunReturnsFailureAfterWritingRulepackError(t *testing.T) {
 	}
 	if !strings.Contains(stderr.String(), "error loading rulepack") {
 		t.Fatalf("run() stderr = %q, want rulepack error", stderr.String())
+	}
+}
+
+func TestRunWatchStateDiffAndFailOnAlert(t *testing.T) {
+	dir := t.TempDir()
+	pack := filepath.Join(dir, "pack.yaml")
+	data := "schema_version: 1\nid: test.pack\nreview_due: 2027-06-01\nsources:\n  - id: official\n    url: \"https://example.org/page\"\n"
+	if err := os.WriteFile(pack, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	state := filepath.Join(dir, "state.json")
+	fetcher := stubFetcher{digests: map[string]string{
+		"https://example.org/page": monitor.NormalizeAndHash("v1"),
+	}}
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"--rulepacks", pack, "--state", state, "--fail-on-alert", "--per-host-delay", "0"}, &stdout, &stderr, fetcher)
+	if code != 1 {
+		t.Fatalf("first run exit = %d, want 1 (new-source alert), stderr=%s out=%s", code, stderr.String(), stdout.String())
+	}
+	if !strings.Contains(stdout.String(), `"type": "new"`) {
+		t.Fatalf("missing new alert in %s", stdout.String())
+	}
+	stdout.Reset()
+	code = run([]string{"--rulepacks", pack, "--state", state, "--fail-on-alert", "--per-host-delay", "0"}, &stdout, &stderr, fetcher)
+	if code != 0 {
+		t.Fatalf("second run exit = %d, want 0 (unchanged), out=%s", code, stdout.String())
 	}
 }

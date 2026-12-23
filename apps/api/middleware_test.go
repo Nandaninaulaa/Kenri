@@ -272,6 +272,9 @@ func TestMiddlewareLogsActualStatus(t *testing.T) {
 				tc.path,
 				strings.NewReader(tc.body),
 			)
+			if tc.method == http.MethodPost {
+				req.Header.Set("Content-Type", "application/json")
+			}
 
 			rec := httptest.NewRecorder()
 
@@ -489,5 +492,40 @@ func TestTrustedProxyClientIP(t *testing.T) {
 	}
 	if got := clientIPForRequest(req, nil); got != "198.51.100.7" {
 		t.Fatalf("nil trusted: got %s", got)
+	}
+}
+
+func TestRateLimitExemptions(t *testing.T) {
+	rl := NewRateLimiter(1)
+	handler := WrapWithMiddleware(NewMux("../../rulepacks"), rl, &Metrics{}, nil)
+
+	// Monitoring probes must not consume rate-limit quota.
+	for _, path := range []string{"/healthz", "/readyz", "/metrics"} {
+		for range 3 {
+			req := httptest.NewRequest(http.MethodGet, path, nil)
+			req.RemoteAddr = "10.0.0.9:1234"
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("%s expected 200 (exempt), got %d", path, rec.Code)
+			}
+		}
+	}
+
+	// Ordinary API route is still limited to 1 request.
+	req1 := httptest.NewRequest(http.MethodGet, "/v1/schemes", nil)
+	req1.RemoteAddr = "10.0.0.9:1234"
+	rec1 := httptest.NewRecorder()
+	handler.ServeHTTP(rec1, req1)
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("first /v1/schemes expected 200, got %d", rec1.Code)
+	}
+
+	req2 := httptest.NewRequest(http.MethodGet, "/v1/schemes", nil)
+	req2.RemoteAddr = "10.0.0.9:1234"
+	rec2 := httptest.NewRecorder()
+	handler.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusTooManyRequests {
+		t.Fatalf("second /v1/schemes expected 429, got %d", rec2.Code)
 	}
 }

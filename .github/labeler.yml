@@ -9,7 +9,10 @@ area/packet:
       - any-glob-to-any-file: ['packages/packet/**', 'packages/form-templates/**']
 area/api:
   - changed-files:
-      - any-glob-to-any-file: ['apps/api/**']
+      - any-glob-to-any-file: ['apps/api/**', 'packages/sdk-*/**']
+area/monitor:
+  - changed-files:
+      - any-glob-to-any-file: ['apps/monitor/**']
 area/rulepacks:
   - changed-files:
       - any-glob-to-any-file: ['rulepacks/**']
@@ -18,4 +21,4 @@ area/docs:
       - any-glob-to-any-file: ['docs/**', '*.md']
 area/ci:
   - changed-files:
-      - any-glob-to-any-file: ['.github/**', 'scripts/**', 'Makefile']
+      - any-glob-to-any-file: ['.github/**', 'scripts/**', 'Makefile', 'vercel.json']

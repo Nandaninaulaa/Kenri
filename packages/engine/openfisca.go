@@ -27,7 +27,9 @@ func EvaluateOpenFisca(rp *Rulepack, req OpenFiscaRequest, asOf string) (Decisio
 		if !ok {
 			return Decision{}, errors.New("requested person not found in openfisca payload")
 		}
-		mapOpenFiscaEntity(in, vars, req.Period, asOf)
+		if err := mapOpenFiscaEntity(in, vars, req.Period, asOf); err != nil {
+			return Decision{}, err
+		}
 	} else if len(req.Persons) > 0 {
 		personID := ""
 		for k := range req.Persons {
@@ -35,7 +37,9 @@ func EvaluateOpenFisca(rp *Rulepack, req OpenFiscaRequest, asOf string) (Decisio
 				personID = k
 			}
 		}
-		mapOpenFiscaEntity(in, req.Persons[personID], req.Period, asOf)
+		if err := mapOpenFiscaEntity(in, req.Persons[personID], req.Period, asOf); err != nil {
+			return Decision{}, err
+		}
 	} else if !(req.Household != "" && rulepackUsesGroupInputs(rp)) {
 		return Decision{}, errors.New("openfisca payload has no persons")
 	}

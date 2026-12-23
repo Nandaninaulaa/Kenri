@@ -10,12 +10,17 @@ import (
 	"github.com/SynthReaper/Kenri/packages/engine"
 )
 
-// TestCase mirrors a rulepack tests[] entry.
+// TestCase mirrors a rulepack tests[] entry. ExpectMissing and
+// ExpectCriteria are optional: nil means "not specified", so older
+// rulepacks keep checking only the outcome. When present they are
+// verified exactly (missing-input set, per-criterion true/false/unknown).
 type TestCase struct {
-	Name   string
-	AsOf   string
-	Given  engine.Inputs
-	Expect string
+	Name           string
+	AsOf           string
+	Given          engine.Inputs
+	Expect         string
+	ExpectMissing  []string
+	ExpectCriteria map[string]string
 }
 
 // SourceMetadata holds the provenance of an upstream source.
@@ -74,6 +79,7 @@ func Load(path string) (*Document, error) {
 	doc := &Document{Path: path}
 	lines := strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n")
 	section := ""
+	testSub := "" // given | expect_criteria, within a tests[] entry
 
 	for idx := 0; idx < len(lines); idx++ {
 		line := stripComment(lines[idx])
@@ -194,6 +200,8 @@ func Load(path string) (*Document, error) {
 					pv := &cur.Values[len(cur.Values)-1]
 					if k == "from" {
 						pv.From = unquote(v)
+					} else if k == "to" && v != "null" && v != "" {
+						pv.To = unquote(v)
 					} else if k == "value" {
 						pv.Value = parseScalar(v)
 					}
@@ -250,13 +258,22 @@ func Load(path string) (*Document, error) {
 		case "tests":
 			if indent == 2 && strings.HasPrefix(trimmed, "- ") {
 				doc.Tests = append(doc.Tests, TestCase{Given: engine.Inputs{}})
+				testSub = ""
 			}
 			if len(doc.Tests) > 0 {
 				cur := &doc.Tests[len(doc.Tests)-1]
 				k, v := splitKV(strings.TrimPrefix(trimmed, "- "))
 				if indent >= 6 {
-					cur.Given[k] = parseScalar(v)
+					if testSub == "expect_criteria" {
+						if cur.ExpectCriteria == nil {
+							cur.ExpectCriteria = map[string]string{}
+						}
+						cur.ExpectCriteria[k] = unquote(v)
+					} else {
+						cur.Given[k] = parseScalar(v)
+					}
 				} else {
+					testSub = k
 					switch k {
 					case "name":
 						cur.Name = unquote(v)
@@ -264,6 +281,11 @@ func Load(path string) (*Document, error) {
 						cur.AsOf = unquote(v)
 					case "expect":
 						cur.Expect = unquote(v)
+					case "expect_missing":
+						cur.ExpectMissing = parseInlineList(v)
+						if cur.ExpectMissing == nil {
+							cur.ExpectMissing = []string{}
+						}
 					}
 				}
 			}
@@ -304,6 +326,11 @@ func Lint(doc *Document) []string {
 	}
 	for _, p := range rp.Parameters {
 		declared[p.ID] = true
+		for _, pv := range p.Values {
+			if pv.To != "" && pv.From != "" && pv.To < pv.From {
+				errs = append(errs, fmt.Sprintf("parameter %q value to %s precedes from %s", p.ID, pv.To, pv.From))
+			}
+		}
 	}
 	for _, d := range rp.Derived {
 		declared[d.ID] = true
@@ -463,6 +490,14 @@ func parseScalar(v string) any {
 	}
 	if n, err := strconv.ParseInt(v, 10, 64); err == nil {
 		return n
+	}
+	// Decimal-looking scalars become float64 so float parameters are
+	// visible to tooling (e.g. rulepack-test --mutate) instead of hiding
+	// as strings. Dates (2026-04-01) never parse as floats and stay strings.
+	if strings.ContainsAny(v, ".eE") {
+		if f, err := strconv.ParseFloat(v, 64); err == nil {
+			return f
+		}
 	}
 	return unquote(v)
 }

@@ -22,6 +22,9 @@ type Decimal struct {
 
 // CompareMoney compares two Money values and returns an error on currency mismatch (ADR-0004).
 func CompareMoney(a, b Money) (int, error) {
+	if strings.TrimSpace(a.Currency) == "" || strings.TrimSpace(b.Currency) == "" {
+		return 0, fmt.Errorf("missing currency code")
+	}
 	if !strings.EqualFold(a.Currency, b.Currency) {
 		return 0, fmt.Errorf("currency mismatch: %s vs %s", a.Currency, b.Currency)
 	}

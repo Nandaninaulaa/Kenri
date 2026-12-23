@@ -1,0 +1,26 @@
+name: fuzz
+on:
+  schedule:
+    - cron: "0 2 * * 0"
+  workflow_dispatch:
+
+permissions: {}
+
+env:
+  GIT_DEFAULT_HASH: sha256
+
+jobs:
+  engine-fuzz:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: "1.23"
+      - name: Fuzz expression parser and evaluator (30s each)
+        working-directory: packages/engine
+        run: |
+          go test -run='^$' -fuzz='^FuzzParseExpr$' -fuzztime=30s .
+          go test -run='^$' -fuzz='^FuzzEvaluate$' -fuzztime=30s .
