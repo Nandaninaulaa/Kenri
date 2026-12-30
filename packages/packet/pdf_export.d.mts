@@ -12,8 +12,11 @@ export interface PacketLabels {
   source: string;
   clause: string;
   sourceLink: string;
+  documentToVerify?: string;
   note: string;
 }
+/** Known heading labels plus optional translations keyed by verification text_key. */
+export type PacketLabelOverrides = Partial<PacketLabels> & Readonly<Record<string, string | undefined>>;
 export interface PacketDecision {
   scheme_id?: string;
   version?: string;
@@ -44,5 +47,5 @@ export declare function safeHttpUrl(value: unknown): string | null;
 export declare function buildPrintablePacketHtml(
   decision: PacketDecision,
   scheme?: PacketScheme,
-  options?: { lang?: string; dir?: "ltr" | "rtl"; labels?: Partial<PacketLabels> },
+  options?: { lang?: string; dir?: "ltr" | "rtl"; labels?: PacketLabelOverrides },
 ): string;

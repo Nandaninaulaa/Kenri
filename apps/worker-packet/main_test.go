@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"syscall"
@@ -645,6 +646,55 @@ func TestBuildTemplateIndexAcceptsShippedTemplates(t *testing.T) {
 	}
 	if idx.Count() == 0 {
 		t.Fatal("expected shipped templates to be indexed")
+	}
+}
+
+func TestRenderNewShippedTemplates(t *testing.T) {
+	idx, err := BuildTemplateIndex("../../packages/form-templates")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		scheme string
+		data   map[string]any
+		want   map[string]any
+		absent string
+	}{
+		{
+			"uk.universal-credit",
+			map[string]any{"annual_family_income": 0, "enrolled": false},
+			map[string]any{"annual_family_income_gbp": 0, "enrolled": false},
+			"annual_family_income",
+		},
+		{
+			"us.federal.snap",
+			map[string]any{"annual_family_income": 0, "enrolled": false},
+			map[string]any{"annual_family_income_usd": 0, "enrolled": false},
+			"annual_family_income",
+		},
+		{
+			"ca.federal.dental-care",
+			map[string]any{"other_private_coverage": false, "retired_pension_exception": true, "tax_returns_filed": true, "income_below_limit": true, "tax_residency": true},
+			map[string]any{"other_private_coverage": false, "retired_pension_exception": true, "tax_returns_filed": true, "income_below_limit": true, "tax_residency": true},
+			"tax_returns_filed",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.scheme, func(t *testing.T) {
+			tc.data["unrelated"] = "synthetic extra"
+			req := RenderRequest{Template: tc.scheme + ".json", Data: tc.data}
+			got, err := RenderWithIndex(idx, req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.SchemeID != tc.scheme || got.Version != "0.1.0" || !reflect.DeepEqual(got.Fields, tc.want) {
+				t.Fatalf("unexpected mapped packet: %+v", got)
+			}
+			delete(tc.data, tc.absent)
+			if _, err := RenderWithIndex(idx, req); !errors.Is(err, errMissingRequired) {
+				t.Fatalf("missing required input %s should fail, got %v", tc.absent, err)
+			}
+		})
 	}
 }
 

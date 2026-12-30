@@ -1,0 +1,8 @@
+{
+  "scheme_id": "uk.universal-credit",
+  "version": "0.1.0",
+  "fields": {
+    "annual_family_income_gbp": { "from": "annual_family_income", "required": true },
+    "enrolled": { "from": "enrolled", "required": true }
+  }
+}

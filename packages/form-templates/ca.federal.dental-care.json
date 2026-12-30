@@ -1,0 +1,12 @@
+{
+  "scheme_id": "ca.federal.dental-care",
+  "version": "0.1.0",
+  "fields": {
+    "other_private_coverage": { "from": "other_private_coverage", "required": true },
+    "no_own_pension_coverage": { "from": "no_own_pension_coverage", "required": false },
+    "retired_pension_exception": { "from": "retired_pension_exception", "required": false },
+    "tax_returns_filed": { "from": "tax_returns_filed", "required": true },
+    "income_below_limit": { "from": "income_below_limit", "required": true },
+    "tax_residency": { "from": "tax_residency", "required": true }
+  }
+}

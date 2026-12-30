@@ -294,6 +294,104 @@ test('buildPrintablePacketHtml applies escaped locale labels with English fallba
   assert.match(buildPrintablePacketHtml(packetDecision, packetScheme), /<html lang="en" dir="ltr">/);
 });
 
+test('printable packet localizes scheme names and checklist text keys (#298)', () => {
+  const scheme = { ...packetScheme, names: { en: 'Merit Scholarship', ar: 'منحة دراسية', 'ar-EG': 'منحة مصرية' } };
+  const decision = {
+    ...packetDecision,
+    verify: [
+      { ...packetDecision.verify[0], label: 'Enrollment certificate' },
+      { id: 'proof_of_address', text_key: 'v.proof_of_address', label: 'Proof of address' },
+      { id: 'tax_return', text_key: 'v.tax_return' },
+      { id: '' },
+    ],
+  };
+  const labels = {
+    checklist: 'المستندات',
+    'v.enrolment_certificate': 'شهادة التسجيل',
+    'v.proof_of_address': ' ',
+    documentToVerify: 'مستند مطلوب',
+  };
+  const html = buildPrintablePacketHtml(decision, scheme, { lang: 'ar-eg', dir: 'rtl', labels });
+  assert.match(html, /<html lang="ar-EG" dir="rtl">/);
+  assert.match(html, /<h1>منحة مصرية<\/h1>/);
+  assert.match(html, /<h2>المستندات<\/h2>/);
+  assert.match(html, /شهادة التسجيل/);
+  assert.doesNotMatch(html, /Enrollment certificate/);
+  assert.match(html, /Proof of address/);
+  assert.match(html, /Tax return/);
+  assert.match(html, /مستند مطلوب/);
+  assert.match(html, /Source: notif, Clause 5\(a\)/);
+  assert.match(buildPrintablePacketHtml(decision, scheme, { lang: 'ar-SA' }), /<h1>منحة دراسية<\/h1>/);
+  assert.match(buildPrintablePacketHtml(decision, scheme, { lang: 'fr-CA' }), /<h1>Merit Scholarship<\/h1>/);
+});
+
+test('locale values and checklist overrides cannot inject markup or personal answers (#298)', () => {
+  const labels = Object.assign(Object.create({ note: 'INHERITED_NOTE', 'v.tax_return': 'INHERITED_ITEM' }), {
+    checklist: '<script>alert(1)</script>',
+    'v.enrolment_certificate': '<img src=x onerror=alert(1)>',
+    'v.tax_return': 42,
+    unused: 'UNUSED_TRANSLATION',
+  });
+  const html = buildPrintablePacketHtml(
+    {
+      ...packetDecision,
+      verify: [...packetDecision.verify, { id: 'tax_return', text_key: 'v.tax_return' }],
+      answers: { income: 'PRIVATE_ANSWER' },
+      profile: { name: 'PRIVATE_PROFILE' },
+      fields: { dob: 'PRIVATE_FIELD' },
+    },
+    { ...packetScheme, names: { en: '<b>Scheme</b>' }, official_url: 'javascript:alert(1)' },
+    { lang: 'ar" onload="alert(1)', dir: 'rtl" onload="alert(1)', labels },
+  );
+  assert.match(html, /<html lang="en" dir="ltr">/);
+  assert.match(html, /&lt;b&gt;Scheme&lt;\/b&gt;/);
+  assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
+  assert.match(html, /&lt;img src=x onerror=alert\(1\)&gt;/);
+  assert.match(html, /Tax return/);
+  assert.doesNotMatch(html, /PRIVATE_|INHERITED_|UNUSED_TRANSLATION|<script|<img|javascript:|onload="/);
+  assert.match(html, /contains no personal eligibility answers/);
+  assert.match(html, /dir="auto"/);
+  assert.match(html, /rel="noopener noreferrer" dir="ltr"/);
+});
+
+test('new shipped form templates map only declared inputs and preserve false and zero (#298)', () => {
+  const cases = [
+    {
+      id: 'uk.universal-credit', profile: { annual_family_income: 0, enrolled: false },
+      expected: { annual_family_income_gbp: 0, enrolled: false }, missing: 'annual_family_income',
+    },
+    {
+      id: 'us.federal.snap', profile: { annual_family_income: 0, enrolled: false },
+      expected: { annual_family_income_usd: 0, enrolled: false }, missing: 'annual_family_income',
+    },
+    {
+      id: 'ca.federal.dental-care',
+      profile: { other_private_coverage: false, no_own_pension_coverage: true, tax_returns_filed: true, income_below_limit: true, tax_residency: true },
+      expected: { other_private_coverage: false, no_own_pension_coverage: true, tax_returns_filed: true, income_below_limit: true, tax_residency: true },
+      missing: 'tax_returns_filed',
+    },
+  ];
+  for (const { id, profile, expected, missing } of cases) {
+    const tpl = JSON.parse(fs.readFileSync(new URL(`../form-templates/${id}.json`, import.meta.url), 'utf8'));
+    assert.equal(tpl.scheme_id, id);
+    assert.equal(tpl.version, '0.1.0');
+    const result = mapProfileToForm(tpl, { ...profile, unrelated: 'PRIVATE_EXTRA' }, { decision_digest: 'synthetic' });
+    assert.deepEqual(result.fields, expected);
+    assert.deepEqual(result.missing, []);
+    const partial = { ...profile };
+    delete partial[missing];
+    assert.deepEqual(mapProfileToForm(tpl, partial).missing, [missing]);
+    const packet = buildPrintablePacket({ scheme_id: id, verify: [] }, result, {});
+    for (const field of Object.keys(expected)) assert.ok(!packet.html.includes(field), `${field} leaked into printable HTML`);
+    assert.ok(!packet.html.includes('PRIVATE_EXTRA'));
+  }
+  const dental = JSON.parse(fs.readFileSync(new URL('../form-templates/ca.federal.dental-care.json', import.meta.url), 'utf8'));
+  assert.equal(mapProfileToForm(dental, {
+    other_private_coverage: false, retired_pension_exception: true,
+    tax_returns_filed: true, income_below_limit: true, tax_residency: true,
+  }).missing.length, 0);
+});
+
 async function makeSignedReceiptJson() {
   const keys = await generateReceiptKeyPair();
   const receipt = await signEligibilityReceipt(keys.privateKey, {

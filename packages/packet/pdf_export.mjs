@@ -53,6 +53,7 @@ const DEFAULT_LABELS = {
   source: 'Source',
   clause: 'Clause',
   sourceLink: 'official source',
+  documentToVerify: 'Document to verify',
   note: 'This summary contains no personal eligibility answers. Confirm the details against the official source before applying.',
 };
 
@@ -60,21 +61,40 @@ function text(value) {
   return typeof value === 'string' && value.trim() !== '' ? value.trim() : null;
 }
 
-function schemeTitle(decision, scheme) {
+// Use only caller-supplied, nonblank strings, never inherited dictionary keys.
+function ownText(dictionary, key) {
+  return dictionary && Object.hasOwn(dictionary, key) ? text(dictionary[key]) : null;
+}
+
+function documentLanguage(value) {
+  try {
+    return Intl.getCanonicalLocales(text(value) || 'en')[0] || 'en';
+  } catch {
+    return 'en';
+  }
+}
+
+function schemeTitle(decision, scheme, lang, labels) {
   return (
-    text(scheme?.names?.en) ||
+    ownText(scheme?.names, lang) ||
+    ownText(scheme?.names, new Intl.Locale(lang).language) ||
+    ownText(scheme?.names, 'en') ||
     text(scheme?.title) ||
     text(scheme?.name) ||
     text(decision.scheme_id) ||
-    'Kenri Application Packet'
+    labels.documentTitle
   );
 }
 
-// Checklist items carry an i18n text key (e.g. "v.enrolment_certificate").
-// Until a locale bundle is wired in here, show a readable form of the key
-// rather than the raw dotted identifier.
-function checklistLabel(item) {
-  const raw = text(item.textKey) || text(item.id) || 'Document to verify';
+// Checklist text keys (e.g. "v.enrolment_certificate") share the caller's
+// label dictionary. Prefer a translation, then the supplied readable label,
+// then humanize the key/ID; missing labels must not hide a requirement.
+function checklistLabel(item, verifyItem, labels, overrides) {
+  const key = text(item.textKey);
+  const translated = (key && ownText(overrides, key)) || text(verifyItem?.label);
+  if (translated) return translated;
+  const raw = key || text(item.id);
+  if (!raw) return labels.documentToVerify;
   const last = raw.split('.').pop();
   const words = last.replace(/[_-]+/g, ' ').trim();
   return words === '' ? raw : words.charAt(0).toUpperCase() + words.slice(1);
@@ -82,17 +102,17 @@ function checklistLabel(item) {
 
 function metaRow(label, value) {
   if (!value) return '';
-  return `      <div><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd></div>\n`;
+  return `      <div><dt>${escapeHtml(label)}</dt><dd dir="auto">${escapeHtml(value)}</dd></div>\n`;
 }
 
 function linkRow(label, value) {
   const url = safeHttpUrl(value);
   if (!url) return '';
   const href = escapeHtml(url);
-  return `      <div><dt>${escapeHtml(label)}</dt><dd><a href="${href}" rel="noopener noreferrer">${href}</a></dd></div>\n`;
+  return `      <div><dt>${escapeHtml(label)}</dt><dd><a href="${href}" rel="noopener noreferrer" dir="ltr">${href}</a></dd></div>\n`;
 }
 
-function checklistHtml(decision, labels) {
+function checklistHtml(decision, labels, overrides) {
   const { items } = buildChecklist(decision);
   if (items.length === 0) {
     return `    <p>${escapeHtml(labels.noDocuments)}</p>\n`;
@@ -109,7 +129,7 @@ function checklistHtml(decision, labels) {
         .filter(Boolean)
         .join(', ');
       const verifyItem = verifyById.get(item.id);
-      const label = text(verifyItem?.label) || checklistLabel(item);
+      const label = checklistLabel(item, verifyItem, labels, overrides);
       const sourceUrl = safeHttpUrl(verifyItem?.source_url);
       const sourceLink = sourceUrl
         ? ` <a href="${escapeHtml(sourceUrl)}" rel="noopener noreferrer">${escapeHtml(labels.sourceLink)}</a>`
@@ -133,9 +153,10 @@ function checklistHtml(decision, labels) {
  * @param {object} [scheme] Catalog entry (names/title, authority,
  *   benefit_summary/description, official_url, application_url).
  * @param {object} [options]
- * @param {string} [options.lang] Document language tag, "en" by default.
+ * @param {string} [options.lang] BCP 47 document language tag, "en" by default.
  * @param {string} [options.dir] "ltr" (default) or "rtl".
- * @param {object} [options.labels] Translated replacements for DEFAULT_LABELS.
+ * @param {object} [options.labels] Translated replacements for DEFAULT_LABELS
+ *   and checklist entries keyed by their text_key (e.g. v.enrolment_certificate).
  * @returns {string} A complete HTML document with inline print styling and
  *   no external resources.
  */
@@ -143,15 +164,17 @@ export function buildPrintablePacketHtml(decision, scheme = {}, options = {}) {
   if (!decision || typeof decision !== 'object' || Array.isArray(decision)) {
     throw new TypeError('buildPrintablePacketHtml: decision must be an object');
   }
+  const lang = documentLanguage(options.lang);
+  const overrides = options.labels;
   const labels = { ...DEFAULT_LABELS };
   for (const key of Object.keys(DEFAULT_LABELS)) {
-    labels[key] = text(options.labels?.[key]) || DEFAULT_LABELS[key];
+    labels[key] = ownText(overrides, key) || DEFAULT_LABELS[key];
   }
-  const title = schemeTitle(decision, scheme);
+  const title = schemeTitle(decision, scheme, lang, labels);
   const description = text(scheme?.benefit_summary) || text(scheme?.description);
 
   return `<!DOCTYPE html>
-<html lang="${escapeHtml(text(options.lang) || 'en')}" dir="${options.dir === 'rtl' ? 'rtl' : 'ltr'}">
+<html lang="${escapeHtml(lang)}" dir="${options.dir === 'rtl' ? 'rtl' : 'ltr'}">
 <head>
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
@@ -181,7 +204,7 @@ export function buildPrintablePacketHtml(decision, scheme = {}, options = {}) {
 ${text(scheme?.authority) ? `  <p class="authority">${escapeHtml(scheme.authority)}</p>\n` : ''}${description ? `  <p>${escapeHtml(description)}</p>\n` : ''}  <dl>
 ${metaRow(labels.scheme, text(decision.scheme_id))}${metaRow(labels.version, text(decision.version))}${metaRow(labels.outcome, text(decision.outcome))}${metaRow(labels.asOf, text(decision.as_of))}${metaRow(labels.digest, text(decision.decision_digest))}${linkRow(labels.officialSource, scheme?.official_url)}${linkRow(labels.apply, scheme?.application_url)}  </dl>
   <h2>${escapeHtml(labels.checklist)}</h2>
-${checklistHtml(decision, labels)}  <p class="note">${escapeHtml(labels.note)}</p>
+${checklistHtml(decision, labels, overrides)}  <p class="note">${escapeHtml(labels.note)}</p>
 </body>
 </html>
 `;

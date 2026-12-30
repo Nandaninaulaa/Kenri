@@ -1,0 +1,8 @@
+{
+  "scheme_id": "us.federal.snap",
+  "version": "0.1.0",
+  "fields": {
+    "annual_family_income_usd": { "from": "annual_family_income", "required": true },
+    "enrolled": { "from": "enrolled", "required": true }
+  }
+}
