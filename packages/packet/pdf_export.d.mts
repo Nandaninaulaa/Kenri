@@ -15,8 +15,8 @@ export interface PacketLabels {
   documentToVerify?: string;
   note: string;
 }
-/** Known heading labels plus optional translations keyed by verification text_key. */
-export type PacketLabelOverrides = Partial<PacketLabels> & Readonly<Record<string, string | undefined>>;
+/** Heading overrides or a dictionary including verification text_key translations. */
+export type PacketLabelOverrides = Partial<PacketLabels> | Readonly<Record<string, string | undefined>>;
 export interface PacketDecision {
   scheme_id?: string;
   version?: string;
